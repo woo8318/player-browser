@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast + 자체 업데이트 + 크래시 로깅. 현재 버전: v1.3.109.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast + 자체 업데이트 + 크래시 로깅. 현재 버전: v1.3.110.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -192,6 +192,7 @@ app/src/main/
 - 그룹 삭제 시 탭은 살아남고 `groupId` 만 null(사용자 실수 보호 — 바꾸지 말 것). `closeTabs` 의 orphan sanitization(부모 닫힌 자식 `parentTabId` null) 필수. `TabPersistence` 스키마 추가는 `optString().ifBlank { null }` 로 하위 호환.
 - 링크 새 탭 토글 게이트: `isForMainFrame && hasGesture && !isRedirect && method=="GET"` + http/https. `GET` 조건을 빼면 챌린지 통과 직후 POST 가 새 탭 GET 으로 열려 캡차가 처음부터.
 - 백그라운드 탭은 `TabTitlePrefetcher` 로 제목만 채우고 활성화하지 않는다.
+- 탭 복제(`duplicateTab`, v1.3.110): 히스토리는 새 id 의 `TabWebStateStore` 블롭으로 넘긴다 — 원본에 라이브 WebView 가 있으면 `save(newId, 원본 WebView)`, 없으면 `copy`. `seedState` 는 탭을 **게시하기 전에** 돈다(새 WebView 의 첫 빌드 `restore` 가 블롭을 찾아야 한다 — 뒤로 옮기지 말 것). `_pendingLoadUrl` 을 세우지 말 것(복원 위에 로드가 한 번 더 얹힌다). 복제본은 `parentTabId=null` — 자식으로 만들면 뒤로가기 소진 시 `tryReturnToParent` 가 복제본을 닫는다. 원본 바로 뒤 + 같은 그룹.
 
 ### URL 숫자 복구 / 기타
 - 자동 복구는 접속 실패 코드(`-1/-2/-6/-7/-8/-11/-16`)만, HTTP 404/5xx 는 대상 아님. 도메인 숫자 → 경로 → 쿼리 순. 60s 후보 제외 + 2분 5회 예산. 수동(`findAlternative`)은 예산 가드 없음.

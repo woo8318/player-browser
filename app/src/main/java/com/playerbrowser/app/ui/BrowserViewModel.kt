@@ -211,6 +211,41 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         return tab.id
     }
 
+    /**
+     * Duplicates [sourceId] into an independent tab right after it, in the same
+     * group (v1.3.110). Returns the new id, or null when the source is gone.
+     *
+     * [seedState] runs with the new id BEFORE the tab is published, so the
+     * caller can stage the copied back/forward history where the new WebView's
+     * first build looks for it (`TabWebStateStore.restore`).
+     *
+     * Two things are deliberately left out:
+     * - `parentTabId` — as a child, running out of back-history would close the
+     *   copy ([tryReturnToParent]); a duplicate has to stand on its own.
+     * - `_pendingLoadUrl` — the WebView build restores the history or loads
+     *   `currentUrl` itself; a pending load on top would push a second entry.
+     */
+    fun duplicateTab(
+        sourceId: String,
+        activate: Boolean,
+        seedState: (String) -> Unit = {}
+    ): String? {
+        val current = _tabs.value
+        val index = current.indexOfFirst { it.id == sourceId }
+        if (index < 0) return null
+        val source = current[index]
+        val copy = TabState(
+            id = UUID.randomUUID().toString(),
+            currentUrl = source.currentUrl,
+            currentTitle = source.currentTitle,
+            groupId = source.groupId
+        )
+        seedState(copy.id)
+        _tabs.value = current.take(index + 1) + copy + current.drop(index + 1)
+        if (activate) _activeTabId.value = copy.id
+        return copy.id
+    }
+
     private fun prefetchBackgroundTitle(tabId: String, url: String) {
         if (!url.startsWith("http", ignoreCase = true)) return
         viewModelScope.launch {

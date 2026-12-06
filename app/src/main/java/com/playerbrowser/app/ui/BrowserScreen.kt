@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
@@ -374,6 +375,21 @@ fun BrowserScreen(
     // moment we can reliably capture it — call before navigating away.
     val captureActive: () -> Unit = {
         thumbnails.capture(activeTabId, activeWebState.webView)
+    }
+
+    // Tab duplication (v1.3.110): the copy carries the source's back/forward
+    // history. It is staged under the new id before the tab is published, so
+    // the WebView build above (`tabWebStates.restore`) finds it — taken from
+    // the live WebView when the source has one, else from its saved blob; with
+    // neither, the copy simply loads the same URL. Returns false when the
+    // source tab no longer exists.
+    val duplicateTab: (String, Boolean) -> Boolean = { sourceId, activate ->
+        viewModel.duplicateTab(sourceId, activate) { newId ->
+            val live = webStates[sourceId]?.webView
+            if (live != null) tabWebStates.save(newId, live)
+            else tabWebStates.copy(sourceId, newId)
+            thumbnails.copy(sourceId, newId)
+        } != null
     }
 
     // "No stream" used to be the end of the conversation: the toast says our
@@ -745,6 +761,24 @@ fun BrowserScreen(
                                 text = { Text("새 탭") },
                                 leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                 onClick = { menuOpen = false; viewModel.newTab() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("탭 복제") },
+                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    // The source card keeps a fresh preview and
+                                    // the copy starts with the same one.
+                                    captureActive()
+                                    // Same page appears in the new tab, so say
+                                    // that something actually happened.
+                                    val message = if (duplicateTab(activeTabId, true)) {
+                                        "탭을 복제했어요"
+                                    } else {
+                                        "탭을 복제하지 못했어요 [dup:gone]"
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
                             )
                             DropdownMenuItem(
                                 text = { Text("즐겨찾기") },
@@ -1250,6 +1284,17 @@ fun BrowserScreen(
             },
             onClose = { viewModel.closeTab(it) },
             onCloseMany = { viewModel.closeTabs(it) },
+            // Stays in the switcher: the copy lands as a background tab right
+            // after its source, where the user can see it appear.
+            onDuplicate = { sourceId ->
+                if (!duplicateTab(sourceId, false)) {
+                    Toast.makeText(
+                        context,
+                        "탭을 복제하지 못했어요 [dup:gone]",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
             onMoveToGroup = { tabIds, groupId -> viewModel.setTabsGroup(tabIds, groupId) },
             onMoveTab = { tabId, anchor, after, groupId ->
                 viewModel.moveTab(tabId, anchor, after, groupId)

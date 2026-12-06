@@ -102,6 +102,7 @@ internal fun TabSwitcherOverlay(
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
     onCloseMany: (List<String>) -> Unit,
+    onDuplicate: (String) -> Unit,
     onMoveToGroup: (List<String>, String?) -> Unit,
     onMoveTab: (String, String, Boolean, String?) -> Unit,
     onAddGroup: (String, Int) -> String,
@@ -368,6 +369,7 @@ internal fun TabSwitcherOverlay(
                                 }
                                 onClose(tab.id)
                             },
+                            onDuplicate = { onDuplicate(tab.id) },
                             onMoveRequest = { pendingMoveTargets = listOf(tab.id) },
                             onRemoveFromGroup = if (tab.groupId != null) {
                                 { onMoveToGroup(listOf(tab.id), null) }
@@ -684,6 +686,7 @@ private fun TabCard(
     onSelect: () -> Unit,
     onLongPress: () -> Unit,
     onClose: () -> Unit,
+    onDuplicate: () -> Unit,
     onMoveRequest: () -> Unit,
     onRemoveFromGroup: (() -> Unit)?
 ) {
@@ -776,6 +779,13 @@ private fun TabCard(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("탭 복제") },
+                                onClick = {
+                                    menuOpen = false
+                                    onDuplicate()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("그룹으로 이동...") },
                                 onClick = {

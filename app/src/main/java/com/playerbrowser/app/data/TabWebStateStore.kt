@@ -93,6 +93,26 @@ class TabWebStateStore(context: Context) {
         }
     }
 
+    /**
+     * Tab duplication of a tab whose WebView is not built yet (v1.3.110): copies
+     * [fromId]'s saved blob to [toId]. A tab with a live WebView is duplicated
+     * with [save] under the new id instead — its blob here may be stale.
+     * Returns false when there is nothing to copy; the copy then loads its URL.
+     */
+    fun copy(fromId: String, toId: String): Boolean {
+        if (fromId.isBlank() || toId.isBlank() || fromId == toId) return false
+        val source = fileFor(fromId)
+        if (!source.exists()) return false
+        return runCatching {
+            source.copyTo(fileFor(toId), overwrite = true)
+            true
+        }.getOrElse {
+            // Never leave a half-written blob for restore() to trip over.
+            runCatching { fileFor(toId).delete() }
+            false
+        }
+    }
+
     /** Deletes blobs for tabs that no longer exist, mirroring the WebView GC. */
     fun retain(liveIds: Set<String>) {
         runCatching {

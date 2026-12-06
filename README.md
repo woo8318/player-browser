@@ -7,6 +7,7 @@ URL 입력으로 웹을 탐색하고, 동영상 제스처 컨트롤·광고 차�
 ### 브라우징
 - **상하단 분리 레이아웃** — 상단: 주소창 + 즐겨찾기 + Cast + 메뉴, 하단: 뒤로/앞으로/새로고침/홈/탭 (Opera 스타일)
 - **멀티탭** — 탭별 WebView 인스턴스, 세션 영속화 (탭 + 그룹 + 부모 관계 모두 SharedPreferences로 저장). 앱을 껐다 켜도 각 탭의 **뒤로/앞으로 히스토리**까지 유지해 뒤로가기가 방문한 페이지들을 되짚습니다
+- **탭 복제 (v1.3.110)** — 지금 보는 페이지를 그대로 둔 채 같은 페이지를 탭 하나 더 엽니다. **⋮ 메뉴 → "탭 복제"**는 복제본으로 바로 넘어가고, **탭 스위처의 카드 ⋮ → "탭 복제"**는 스위처에 머문 채 원본 바로 옆에 카드를 하나 더 만듭니다(아직 열지 않은 탭도 복제 가능). 복제본은 원본과 **같은 그룹**에 들어가고 **뒤로/앞으로 히스토리도 함께 복사**되어 뒤로가기로 원본이 거쳐 온 페이지를 그대로 되짚을 수 있습니다. 복제본은 원본과 독립된 탭이라 한쪽을 닫거나 이동해도 다른 쪽은 그대로입니다. 페이지는 복제본에서 다시 불러오므로 스크롤 위치·입력 중이던 내용·재생 위치까지 옮겨지지는 않습니다
 - **스와이프로 탭 전환 (Chrome/Opera 스타일)** — 상단 주소창 바 또는 하단 내비 바를 좌/우로 스와이프하면 인접 탭으로 전환 (스위처를 열 필요 없음). 좌 스와이프 → 다음 탭, 우 스와이프 → 이전 탭. 전환 시 콘텐츠가 가로로 슬라이드되는 애니메이션 + 짧은 햅틱. 단, 새 창(`window.open` / `target=_blank`)으로 열린 탭에서 우 스와이프하면 그 창을 띄운 부모 탭으로 복귀 (인접 탭 대신). 부모가 없으면 양 끝에서 멈춤(no-wrap)
 - **검색어/URL 자동 인식** — URL이 아니면 Google 검색으로 폴백
 - **즐겨찾기 / 방문 기록** — 방문한 URL은 즐겨찾기 목록에서 ✓ 표시
@@ -160,7 +161,7 @@ app/src/main/
     data/                               # Room DB + 탭/이어보기 영속화
       AppDatabase.kt / Bookmark*.kt / HistoryEntry*.kt / BrowserRepository.kt
       TabPersistence.kt
-      TabWebStateStore.kt               # 탭별 WebView 뒤로/앞으로 히스토리 저장 (saveState/restoreState Bundle)
+      TabWebStateStore.kt               # 탭별 WebView 뒤로/앞으로 히스토리 저장 (saveState/restoreState Bundle) + 탭 복제용 블롭 복사
       WatchProgressStore.kt             # 동영상 이어보기 위치 저장 (SharedPreferences JSON)
       ElementHideStore.kt               # 사이트별 숨길 요소 선택자 저장 (SharedPreferences JSON)
     network/                            # 네트워크 인터셉트 / 프록시 / 진단
@@ -178,7 +179,7 @@ app/src/main/
     ui/                                 # Jetpack Compose 화면
       RootNavigation.kt
       BrowserScreen.kt / BrowserWebView.kt / BrowserViewModel.kt
-      TabSwitcher.kt                    # 탭 갤러리/스위처 (썸네일 카드 + 그룹(헤더 ＋버튼 새 탭) + 그룹 순서 변경 + 멀티 선택 + 드래그 그룹 이동·탭 사이 재정렬)
+      TabSwitcher.kt                    # 탭 갤러리/스위처 (썸네일 카드 + 그룹(헤더 ＋버튼 새 탭) + 그룹 순서 변경 + 멀티 선택 + 드래그 그룹 이동·탭 사이 재정렬 + 카드 메뉴 탭 복제)
       TabThumbnailStore.kt              # 탭별 WebView 썸네일 메모리 캐시 (갤러리 카드 미리보기)
       TabDragAndDrop.kt                 # 탭 카드/그룹 헤더 포인터 드래그 → 그룹 이동 + 탭 사이 재정렬 + 그룹 순서변경 (상태 + 소스/드롭영역/컨테이너 모디파이어)
       BookmarksScreen.kt / HistoryScreen.kt

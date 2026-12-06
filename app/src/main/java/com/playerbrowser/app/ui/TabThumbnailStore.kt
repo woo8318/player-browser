@@ -47,6 +47,11 @@ class TabThumbnailStore {
         thumbs[tabId] = bmp.asImageBitmap()
     }
 
+    /** Tab duplication: the copy shows the same page, so it starts with the same preview. */
+    fun copy(fromId: String, toId: String) {
+        thumbs[fromId]?.let { thumbs[toId] = it }
+    }
+
     fun forget(tabId: String) { thumbs.remove(tabId) }
 
     /** Drops thumbnails for tabs that no longer exist, mirroring the WebView GC. */

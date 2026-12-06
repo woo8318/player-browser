@@ -2,6 +2,8 @@ package com.playerbrowser.app.web
 
 import android.content.Context
 import android.webkit.WebView
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.network.ChallengeDetector
 import com.playerbrowser.app.network.DebugLog
 import org.json.JSONObject
@@ -75,10 +77,17 @@ object ImageOrderFixer {
     fun applyIfRemembered(view: WebView, url: String?) {
         if (url == null || !isRemembered(view.context, url)) return
         val host = VisitedLinkKeys.hostOf(url) ?: return
+        // Usage record (v1.3.111): a page counts once, however many of the
+        // passes below found something to move. Callbacks are main-thread.
+        var counted = false
         val pass = { attempt: Int ->
             evaluate(view, "sort") { r ->
                 if (r != null && r.moved > 0) {
                     DebugLog.d("ImageOrder", "$host #$attempt: ${r.moved}/${r.found} 이미지 순서 정렬")
+                    if (!counted) {
+                        counted = true
+                        UsageStats.hit(UsageFeature.AUTO_IMAGE_ORDER)
+                    }
                 }
             }
         }

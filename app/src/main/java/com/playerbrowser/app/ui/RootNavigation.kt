@@ -22,6 +22,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val DEBUG_LOG = "debug_log"
     const val DOWNLOADS = "downloads"
+    const val USAGE_STATS = "usage_stats"
 }
 
 @Composable
@@ -108,8 +109,12 @@ fun RootNavigation(viewModel: BrowserViewModel) {
             SettingsScreen(
                 viewModel = settingsViewModel,
                 onBack = { navController.popBackStack() },
-                onOpenDebugLog = { navController.navigate(Routes.DEBUG_LOG) }
+                onOpenDebugLog = { navController.navigate(Routes.DEBUG_LOG) },
+                onOpenUsageStats = { navController.navigate(Routes.USAGE_STATS) }
             )
+        }
+        composable(Routes.USAGE_STATS) {
+            UsageStatsScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.DEBUG_LOG) {
             DebugLogScreen(onBack = { navController.popBackStack() })

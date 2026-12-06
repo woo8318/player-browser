@@ -36,6 +36,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import android.os.Build
 import android.webkit.RenderProcessGoneDetail
 import com.playerbrowser.app.cast.VideoStreamSniffer
+import com.playerbrowser.app.data.ElementHideStore
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.network.AdBlockSwitch
 import com.playerbrowser.app.network.AdBlocker
 import com.playerbrowser.app.network.ChallengeDetector
@@ -48,6 +51,7 @@ import com.playerbrowser.app.network.LinkNewTabSwitch
 import com.playerbrowser.app.network.SniBypassClient
 import com.playerbrowser.app.network.UrlRecovery
 import com.playerbrowser.app.network.UserAgentSpoof
+import com.playerbrowser.app.network.VisitedLinkSwitch
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -61,6 +65,7 @@ import com.playerbrowser.app.web.InlinePlayerBridge
 import com.playerbrowser.app.web.InlineRect
 import com.playerbrowser.app.web.PlayerBridge
 import com.playerbrowser.app.web.ResumeBridge
+import com.playerbrowser.app.web.VisitedLinkKeys
 import com.playerbrowser.app.web.VisitedLinkMarker
 import com.playerbrowser.app.web.WebAssetLoader
 
@@ -298,6 +303,9 @@ fun buildBrowserWebView(context: Context, callbacks: WebViewCallbacks): BrowserW
                 ImageOrderFixer.applyIfRemembered(view, url)
                 // 사용자가 이 사이트에서 숨긴 요소를 계속 숨김 (v1.3.100).
                 ElementHider.apply(view, url)
+                // 버튼이 없는 기능은 "할 일이 있던 페이지" 수로 센다 (v1.3.111).
+                // Kotlin 만 — 페이지에는 아무것도 넣지 않는다.
+                notePassiveFeatureUse(view, url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -417,6 +425,7 @@ fun buildBrowserWebView(context: Context, callbacks: WebViewCallbacks): BrowserW
                             view.post {
                                 runCatching {
                                     if (found != null) {
+                                        UsageStats.hit(UsageFeature.AUTO_URL_RECOVERY)
                                         Toast.makeText(
                                             view.context,
                                             "주소가 변경된 것 같아 이동합니다",
@@ -520,6 +529,24 @@ fun buildBrowserWebView(context: Context, callbacks: WebViewCallbacks): BrowserW
 }
 
 /**
+ * Usage record for the features that have no button to count (v1.3.111): the
+ * visited-link marks and the per-site hidden elements just apply themselves,
+ * so what gets counted is a page load on a site where they had something to
+ * do. Never allowed to disturb the page load it is called from.
+ */
+private fun notePassiveFeatureUse(view: WebView, url: String?) {
+    runCatching {
+        val host = url?.let(VisitedLinkKeys::hostOf) ?: return
+        if (VisitedLinkSwitch.enabled && VisitedLinkKeys.siteKey(host) != null) {
+            UsageStats.hit(UsageFeature.AUTO_VISITED_PAGE)
+        }
+        if (ElementHideStore.get(view.context).count(host) > 0) {
+            UsageStats.hit(UsageFeature.AUTO_HIDE_PAGE)
+        }
+    }
+}
+
+/**
  * Shows the link long-press context menu. Only surfaces for http(s) links —
  * anything else (javascript:, mailto:, relative fragments) is ignored.
  */
@@ -541,9 +568,18 @@ private fun showLinkContextMenu(
     val base = listOf("새 탭에서 열기", "백그라운드 탭으로 열기", "링크 주소 복사", "요소 숨기기")
     val items = (if (VisitedLinkMarker.canForget(href)) base + "방문 표시 지우기" else base)
         .toTypedArray()
+    // Usage record — same order as `base` + the optional fifth item.
+    val features = listOf(
+        UsageFeature.LINK_NEW_TAB,
+        UsageFeature.LINK_BACKGROUND_TAB,
+        UsageFeature.LINK_COPY,
+        UsageFeature.LINK_HIDE_ELEMENT,
+        UsageFeature.LINK_FORGET_VISITED
+    )
     androidx.appcompat.app.AlertDialog.Builder(context)
         .setTitle(href)
         .setItems(items) { _, which ->
+            features.getOrNull(which)?.let(UsageStats::hit)
             when (which) {
                 0 -> callbacks.onOpenInNewTab(href)
                 1 -> {
@@ -1008,6 +1044,8 @@ private class GestureCapturingFrame(
                     // decided on UP. Already zoomed → two fingers always mean
                     // zoom/pan. Consumed either way (site cancelled).
                     if (!seekFired && zoom.onMultiTouchMove(ev, immediate = zoomedAtDown)) {
+                        // Once per gesture, not per move event.
+                        if (!zoomGesture) UsageStats.hit(UsageFeature.FS_ZOOM)
                         zoomGesture = true
                         showZoomLevel()
                     }
@@ -1064,6 +1102,9 @@ private class GestureCapturingFrame(
                     val w = width.coerceAtLeast(1)
                     val mode = if (startX / w < 0.5f) VbMode.Brightness else VbMode.Volume
                     vbAdjust = mode
+                    UsageStats.hit(
+                        if (mode == VbMode.Volume) UsageFeature.FS_VOLUME else UsageFeature.FS_BRIGHTNESS
+                    )
                     vbStartValue = when (mode) {
                         VbMode.Volume -> currentVolumeIndex().toFloat()
                         VbMode.Brightness -> currentBrightnessRatio()
@@ -1224,6 +1265,7 @@ private class GestureCapturingFrame(
     // no video, or hooks not injected (challenge page). The HUD says what the
     // callback says rather than assuming.
     private fun fireSeek(deltaSec: Int) {
+        UsageStats.hit(UsageFeature.FS_SEEK)
         val label = if (deltaSec > 0) "⏩ ${deltaSec}초" else "⏪ ${-deltaSec}초"
         webView.evaluateJavascript(
             "window.__pb && window.__pb.seek && window.__pb.seek($deltaSec);"
@@ -1234,6 +1276,7 @@ private class GestureCapturingFrame(
     }
 
     private fun fireSwitch(dir: Int) {
+        UsageStats.hit(UsageFeature.FS_SWITCH)
         val label = if (dir > 0) "다음 영상" else "이전 영상"
         webView.evaluateJavascript(
             "window.__pb && window.__pb.switchVideo && window.__pb.switchVideo($dir);"

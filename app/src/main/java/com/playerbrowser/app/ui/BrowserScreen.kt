@@ -99,6 +99,8 @@ import com.playerbrowser.app.cast.StreamCandidate
 import com.playerbrowser.app.cast.VideoStreamSniffer
 import com.playerbrowser.app.data.ElementHideStore
 import com.playerbrowser.app.data.TabWebStateStore
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
@@ -302,8 +304,8 @@ fun BrowserScreen(
     BackHandler(enabled = state.canGoBack || hasParent) {
         if (state.canGoBack) {
             activeWebState.goBack()
-        } else {
-            viewModel.tryReturnToParent()
+        } else if (viewModel.tryReturnToParent()) {
+            UsageStats.hit(UsageFeature.BAR_BACK_TO_PARENT)
         }
     }
     // Registered later → wins while the picker is up: back closes the picker first.
@@ -449,7 +451,8 @@ fun BrowserScreen(
                 title = state.currentTitle,
                 pageUrl = state.currentUrl,
                 userAgent = ua
-            ) { _, message ->
+            ) { ok, message ->
+                if (ok) UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_QUEUED)
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 // Watch it either way. A download that could not be queued (or is
                 // already queued) is no reason to refuse to play the stream.
@@ -467,9 +470,9 @@ fun BrowserScreen(
         if (candidate == null) {
             reportNoStream("캐스트할 영상 스트림을 못 찾았어요 (영상을 잠깐 재생 후 다시 시도 · 설정→디버그 로그 확인)")
         } else {
-            val message = when (
-                CastSessionBridge.castNow(context, candidate, state.currentTitle)
-            ) {
+            val result = CastSessionBridge.castNow(context, candidate, state.currentTitle)
+            if (result == CastResult.LOADED) UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
+            val message = when (result) {
                 CastResult.LOADED ->
                     "Chromecast로 보냈어요 (${Uri.parse(candidate.url).host ?: "?"})"
                 CastResult.NO_SESSION -> "먼저 상단 Cast 버튼으로 기기를 연결해 주세요"
@@ -553,6 +556,7 @@ fun BrowserScreen(
     val switchAdjacentTab: (Boolean) -> Unit = { forward ->
         captureActive()
         if (viewModel.selectAdjacentTab(forward)) {
+            UsageStats.hit(UsageFeature.BAR_TAB_SWIPE)
             switchDirection = if (forward) 1 else -1
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
@@ -700,6 +704,8 @@ fun BrowserScreen(
             req.rect
         )
         activeWebState.webView.evaluateJavascript(InlinePlayerCommands.take(req.videoId), null)
+        // The manual path is counted where the user picked it (video menu).
+        if (!req.manual) UsageStats.hit(UsageFeature.AUTO_INLINE)
         if (req.manual) Toast.makeText(context, "우리 플레이어로 교체했어요", Toast.LENGTH_SHORT).show()
         DebugLog.d(
             "InlinePlayer",
@@ -745,7 +751,10 @@ fun BrowserScreen(
                             activeWebState.webView.focusPageUnlessTyping()
                         })
                     )
-                    IconButton(onClick = { viewModel.toggleBookmark() }) {
+                    IconButton(onClick = {
+                        UsageStats.hit(UsageFeature.BAR_BOOKMARK_TOGGLE)
+                        viewModel.toggleBookmark()
+                    }) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             contentDescription = "bookmark"
@@ -760,13 +769,14 @@ fun BrowserScreen(
                             DropdownMenuItem(
                                 text = { Text("새 탭") },
                                 leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                                onClick = { menuOpen = false; viewModel.newTab() }
+                                onClick = { menuOpen = false; UsageStats.hit(UsageFeature.MENU_NEW_TAB); viewModel.newTab() }
                             )
                             DropdownMenuItem(
                                 text = { Text("탭 복제") },
                                 leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_DUPLICATE_TAB)
                                     // The source card keeps a fresh preview and
                                     // the copy starts with the same one.
                                     captureActive()
@@ -782,17 +792,18 @@ fun BrowserScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("즐겨찾기") },
-                                onClick = { menuOpen = false; onOpenBookmarks() }
+                                onClick = { menuOpen = false; UsageStats.hit(UsageFeature.MENU_BOOKMARKS); onOpenBookmarks() }
                             )
                             DropdownMenuItem(
                                 text = { Text("방문 기록") },
-                                onClick = { menuOpen = false; onOpenHistory() }
+                                onClick = { menuOpen = false; UsageStats.hit(UsageFeature.MENU_HISTORY); onOpenHistory() }
                             )
                             DropdownMenuItem(
                                 text = { Text("외부 브라우저로 열기") },
                                 leadingIcon = { Icon(Icons.Filled.OpenInBrowser, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_EXTERNAL_BROWSER)
                                     val url = state.currentUrl
                                     if (url.startsWith("http", ignoreCase = true)) {
                                         runCatching {
@@ -808,6 +819,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.Science, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_BARE_WEBVIEW)
                                     val url = state.currentUrl
                                     if (url.startsWith("http", ignoreCase = true)) {
                                         // 앱의 WebViewClient/주입/브리지/원격 디버깅이 전부 없는
@@ -822,6 +834,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_URL_RECOVERY)
                                     val url = state.currentUrl
                                     val wv = activeWebState.webView
                                     if (url.startsWith("http", ignoreCase = true)) {
@@ -856,6 +869,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.FormatListNumbered, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_IMAGE_ORDER)
                                     val url = state.currentUrl
                                     val wv = activeWebState.webView
                                     val host = runCatching { Uri.parse(url).host }.getOrNull()
@@ -889,6 +903,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_HIDE_ELEMENT)
                                     val wv = activeWebState.webView
                                     val app = context.applicationContext
                                     // 챌린지 페이지 위에서는 JS 금지 (v1.3.87) — Kotlin 신호로만 판정.
@@ -921,6 +936,7 @@ fun BrowserScreen(
                                     leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
                                     onClick = {
                                         menuOpen = false
+                                        UsageStats.hit(UsageFeature.MENU_HIDE_MANAGE)
                                         showHiddenElementsDialog(context, hideHost) {
                                             val w = activeWebState.webView
                                             ElementHider.apply(w, w.url, force = true)
@@ -933,6 +949,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_RESET_SITE)
                                     val host = runCatching { Uri.parse(state.currentUrl).host }.getOrNull()
                                     if (host.isNullOrBlank()) {
                                         Toast.makeText(context, "지울 사이트가 없어요", Toast.LENGTH_SHORT).show()
@@ -955,6 +972,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.PlayCircle, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_PLAY)
                                     launchPlayer()
                                 }
                             )
@@ -963,6 +981,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.Cast, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_CAST)
                                     val host =
                                         runCatching { Uri.parse(state.currentUrl).host }.getOrNull()
                                     castCandidate(VideoStreamSniffer.current(host))
@@ -973,6 +992,7 @@ fun BrowserScreen(
                                 leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null) },
                                 onClick = {
                                     menuOpen = false
+                                    UsageStats.hit(UsageFeature.MENU_DOWNLOAD)
                                     val host = runCatching { Uri.parse(state.currentUrl).host }.getOrNull()
                                     downloadCandidate(VideoStreamSniffer.current(host), false)
                                 }
@@ -980,7 +1000,7 @@ fun BrowserScreen(
                             DropdownMenuItem(
                                 text = { Text("다운로드 목록") },
                                 leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
-                                onClick = { menuOpen = false; onOpenDownloads() }
+                                onClick = { menuOpen = false; UsageStats.hit(UsageFeature.MENU_DOWNLOADS_LIST); onOpenDownloads() }
                             )
                             DropdownMenuItem(
                                 text = { Text("설정") },
@@ -1153,7 +1173,10 @@ fun BrowserScreen(
                     .padding(end = 16.dp, bottom = 16.dp)
             ) {
                 PlayerFab(
-                    onPlay = launchPlayer,
+                    onPlay = {
+                        UsageStats.hit(UsageFeature.BAR_PLAY_FAB)
+                        launchPlayer()
+                    },
                     onDismiss = { playerButtonDismissed = true }
                 )
             }
@@ -1240,8 +1263,11 @@ fun BrowserScreen(
             ) {
                 IconButton(
                     onClick = {
-                        if (state.canGoBack) activeWebState.goBack()
-                        else viewModel.tryReturnToParent()
+                        if (state.canGoBack) {
+                            activeWebState.goBack()
+                        } else if (viewModel.tryReturnToParent()) {
+                            UsageStats.hit(UsageFeature.BAR_BACK_TO_PARENT)
+                        }
                     },
                     enabled = state.canGoBack || hasParent
                 ) {
@@ -1409,9 +1435,19 @@ private fun showVideoContextMenu(
         "Chromecast로 재생",
         "영상 주소 복사"
     )
+    // Usage record — same order as `items` above.
+    val features = listOf(
+        UsageFeature.VIDEO_PLAY,
+        UsageFeature.VIDEO_INLINE,
+        UsageFeature.VIDEO_DOWNLOAD,
+        UsageFeature.VIDEO_DOWNLOAD_PLAY,
+        UsageFeature.VIDEO_CAST,
+        UsageFeature.VIDEO_COPY_URL
+    )
     androidx.appcompat.app.AlertDialog.Builder(context)
         .setTitle("영상")
         .setItems(items) { _, which ->
+            features.getOrNull(which)?.let(UsageStats::hit)
             when (which) {
                 0 -> onPlay()
                 1 -> onInline()

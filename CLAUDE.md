@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast + 자체 업데이트 + 크래시 로깅. 현재 버전: v1.3.110.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.111.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -26,7 +26,7 @@ app/src/main/
     PlayerBrowserApp.kt           # Application — CrashRecorder.install 최우선 / ChallengeDetector.attach / EnvSpoofSwitch.attach / 스위치 옵저버 / Cast init
     cast/CastSessionBridge.kt     # 세션 lifecycle + castNow(연결된 리시버로 지금 보내기) + 원격 로드/재생 실패 코드 토스트 `[cast:…]`
     cast/VideoStreamSniffer.kt    # 스트림 후보 (호스트별 최대 12): detectMime(URL) / observeResponseMime(Content-Type + Referer·Origin 캡처) / observeContent(본문 판별) / matching·current·all / dumpMisses(진단)
-    data/                         # Room(Bookmark/History) + SharedPreferences 영속화: TabPersistence(탭·그룹 JSON), TabWebStateStore(탭별 saveState Bundle → filesDir/tabstate), WatchProgressStore(이어보기), ElementHideStore(요소 숨기기 규칙, validSelector)
+    data/                         # Room(Bookmark/History) + SharedPreferences 영속화: TabPersistence(탭·그룹 JSON), TabWebStateStore(탭별 saveState Bundle → filesDir/tabstate), WatchProgressStore(이어보기), ElementHideStore(요소 숨기기 규칙, validSelector), UsageStats(기능 사용 기록 — UsageFeature 목록 + 횟수·마지막 사용일)
     network/
       AdBlocker.kt                # host suffix + URL 패턴 → 빈 204. 메인 프레임은 절대 차단 안 함
       CookieBannerKiller.kt       # 컨센트 배너 Reject 클릭 + CSS 숨김 JS
@@ -47,7 +47,7 @@ app/src/main/
       BrowserViewModel.kt         # 탭·그룹·부모-자식·현재 URL/제목·즐겨찾기·업데이트 상태
       TabSwitcher.kt / TabDragAndDrop.kt / TabSwipeGesture.kt / TabThumbnailStore.kt
       BareWebViewActivity.kt      # 순정 WebView 진단 창 (설정 3개만, 훅·주입·브리지 없음)
-      ElementHideUi.kt / DownloadsScreen.kt / SettingsScreen.kt / DebugLogScreen.kt / BookmarksScreen.kt / HistoryScreen.kt / UpdateDialog.kt / ErrorPage.kt
+      ElementHideUi.kt / DownloadsScreen.kt / SettingsScreen.kt / DebugLogScreen.kt / UsageStatsScreen.kt(설정 → 기능 사용 기록) / BookmarksScreen.kt / HistoryScreen.kt / UpdateDialog.kt / ErrorPage.kt
     update/                       # GitHub Releases 조회(403/429 시 API 없는 폴백) + PackageInstaller 세션 설치 + UpdateInstallReceiver
     player/
       VideoPlayerActivity.kt      # Media3 전용 플레이어: Referer/Cookie/UA 주입, 제스처, 이어보기, 다운로드 캐시 읽기, onPlayerError 로깅 + 재시도 사다리 attempt 0~2
@@ -193,6 +193,14 @@ app/src/main/
 - 링크 새 탭 토글 게이트: `isForMainFrame && hasGesture && !isRedirect && method=="GET"` + http/https. `GET` 조건을 빼면 챌린지 통과 직후 POST 가 새 탭 GET 으로 열려 캡차가 처음부터.
 - 백그라운드 탭은 `TabTitlePrefetcher` 로 제목만 채우고 활성화하지 않는다.
 - 탭 복제(`duplicateTab`, v1.3.110): 히스토리는 새 id 의 `TabWebStateStore` 블롭으로 넘긴다 — 원본에 라이브 WebView 가 있으면 `save(newId, 원본 WebView)`, 없으면 `copy`. `seedState` 는 탭을 **게시하기 전에** 돈다(새 WebView 의 첫 빌드 `restore` 가 블롭을 찾아야 한다 — 뒤로 옮기지 말 것). `_pendingLoadUrl` 을 세우지 말 것(복원 위에 로드가 한 번 더 얹힌다). 복제본은 `parentTabId=null` — 자식으로 만들면 뒤로가기 소진 시 `tryReturnToParent` 가 복제본을 닫는다. 원본 바로 뒤 + 같은 그룹.
+
+### 기능 사용 기록 (`UsageStats`, v1.3.111)
+- 목적은 **안 쓰는 기능을 숫자로 골라 지우는 것**. 설정 → "기능 사용 기록" 에서 보고 "전체 복사" 로 받는다. 기기 안에만, **기능 이름·횟수·마지막 사용 시각만** — URL·제목·호스트를 값으로든 키로든 넣지 말 것.
+- `UsageFeature` enum **이름이 저장 키**다 — 이름을 바꾸면 그 기능의 횟수가 0부터 다시 시작한다. 라벨(한글)은 바꿔도 된다. 기능을 지울 땐 enum 항목과 `hit` 호출을 같이 지운다(남은 키는 다시 읽히지 않는다).
+- **새 기능(메뉴 항목·제스처·자동 동작)을 만들면 `UsageFeature` 항목 + `UsageStats.hit` 한 줄을 같이 넣을 것** — 목록에 없는 기능은 "안 씀" 으로도 안 보인다.
+- `hit` 은 호출마다 SharedPreferences `apply()` 다 — `shouldInterceptRequest`·터치 MOVE 같은 요청당/프레임당 경로에 넣지 말 것(제스처는 엔게이지 시 1회). 페이지 JS 가 마음대로 부를 수 있는 브리지 메서드에서는 페이지당 1회로 묶는다(`ResumeBridge.countedUrl`).
+- 세는 곳은 전부 Kotlin 이다 — 횟수를 세겠다고 JS 자산·브리지·`evaluateJavascript` 를 늘리지 말 것(페이지 안 제스처·쿠키 배너·광고 차단·멈춤 감시를 안 세는 이유). 버튼이 없는 기능(방문 표시·숨긴 요소)은 `injectPageScripts` 의 `notePassiveFeatureUse` 가 "할 일이 있던 페이지 로드" 로 센다.
+- 메뉴(링크·영상 롱프레스)의 `features` 리스트는 바로 위 항목 배열과 **같은 순서** — 항목을 넣거나 빼면 둘 다 고친다.
 
 ### URL 숫자 복구 / 기타
 - 자동 복구는 접속 실패 코드(`-1/-2/-6/-7/-8/-11/-16`)만, HTTP 404/5xx 는 대상 아님. 도메인 숫자 → 경로 → 쿼리 순. 60s 후보 제외 + 2분 5회 예산. 수동(`findAlternative`)은 예산 가드 없음.

@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.player.DownloadCenter
 import com.playerbrowser.app.player.DownloadEntry
 import com.playerbrowser.app.player.DownloadStatus
@@ -110,6 +112,7 @@ fun DownloadsScreen(onBack: () -> Unit) {
                 DownloadRow(
                     entry = entry,
                     onPlay = {
+                        UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_WATCHED)
                         // Whatever isn't on disk yet still streams, and these CDNs
                         // check Referer / UA - so replay the headers this download
                         // was queued with rather than firing a bare request.

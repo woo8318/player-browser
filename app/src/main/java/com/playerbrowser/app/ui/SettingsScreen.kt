@@ -49,7 +49,8 @@ import com.playerbrowser.app.network.NetworkSettings
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
-    onOpenDebugLog: () -> Unit
+    onOpenDebugLog: () -> Unit,
+    onOpenUsageStats: () -> Unit
 ) {
     val saved by viewModel.settings.collectAsState()
     val event by viewModel.event.collectAsState()
@@ -468,6 +469,21 @@ fun SettingsScreen(
                     onCheckedChange = { viewModel.setVisitedLinkMarkEnabled(it) }
                 )
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider()
+            SectionTitle("기능 사용 기록")
+            Text(
+                text = "어떤 기능을 얼마나 쓰는지 기능별 횟수와 마지막 사용일을 이 기기 안에 " +
+                    "기록합니다(주소·제목은 남기지 않음). 한 번도 안 쓴 기능을 골라내 " +
+                    "정리할 때 근거로 씁니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = onOpenUsageStats,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("기능 사용 기록 보기") }
 
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider()

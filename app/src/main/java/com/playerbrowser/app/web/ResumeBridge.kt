@@ -2,6 +2,8 @@ package com.playerbrowser.app.web
 
 import android.content.Context
 import android.webkit.JavascriptInterface
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.data.WatchProgressStore
 import com.playerbrowser.app.network.ResumeSwitch
 
@@ -27,12 +29,22 @@ class ResumeBridge(context: Context) {
         store.save(url, positionSec, durationSec, title)
     }
 
+    // Usage record (v1.3.111): the page decides how often it calls load(), so
+    // a page is counted once, not per call.
+    @Volatile
+    private var countedUrl: String? = null
+
     /** Saved position in seconds for the current page, or -1 if none / disabled. */
     @JavascriptInterface
     fun load(): Double {
         if (!ResumeSwitch.enabled) return -1.0
         val url = currentUrl ?: return -1.0
-        return store.position(url)
+        val position = store.position(url)
+        if (position > 0 && url != countedUrl) {
+            countedUrl = url
+            UsageStats.hit(UsageFeature.AUTO_RESUME_WEB)
+        }
+        return position
     }
 
     @JavascriptInterface

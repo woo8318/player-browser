@@ -36,6 +36,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.data.WatchProgressStore
 import com.playerbrowser.app.network.DebugLog
 import com.playerbrowser.app.network.ResumeSwitch
@@ -313,6 +315,9 @@ class VideoPlayerActivity : ComponentActivity() {
         } else if (useResume && ResumeSwitch.enabled && key != null) {
             val savedSec = WatchProgressStore.get(this).position(key)
             if (savedSec > 0) {
+                // Usage record: the first attempt only — the retry ladder
+                // re-runs this for the same viewing.
+                if (attempt == 0) UsageStats.hit(UsageFeature.AUTO_RESUME_PLAYER)
                 DebugLog.d(TAG, "이어보기 ${savedSec}초부터 시작")
                 exo.seekTo((savedSec * 1000).toLong())
             }
@@ -545,6 +550,10 @@ class VideoPlayerActivity : ComponentActivity() {
             title: String?,
             startPositionSec: Double = -1.0
         ) {
+            // Usage record: counted at the one launch point, so every route in
+            // (menu, floating button, video menu, downloads, inline ⛶) adds up
+            // here and a rotation that recreates the activity does not.
+            UsageStats.hit(UsageFeature.MEDIA_PLAYER_OPENED)
             val intent = Intent(context, VideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_START_SEC, startPositionSec)

@@ -4,6 +4,7 @@ import android.app.Application
 import android.webkit.WebView
 import com.google.android.gms.cast.framework.CastContext
 import com.playerbrowser.app.data.BrowserRepository
+import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.network.AdBlockSwitch
 import com.playerbrowser.app.network.ChallengeDetector
 import com.playerbrowser.app.network.CookieBannerSwitch
@@ -47,6 +48,8 @@ class PlayerBrowserApp : Application() {
         // WebView 는 앱이 뜨자마자 만들어지므로 DataStore 의 비동기 미러를
         // 기다릴 수 없다 — 동기 미러에서 먼저 확정한다.
         EnvSpoofSwitch.attach(this)
+        // 기능 사용 기록 (v1.3.111) — 첫 화면이 뜨기 전에 붙여야 첫 동작부터 센다.
+        UsageStats.attach(this)
         // WebView 원격 디버깅(chrome://inspect)은 켜지 않는다 (v1.3.86).
         // CI 가 debug APK 를 그대로 릴리스하므로 `BuildConfig.DEBUG` 가드는
         // 사용자 기기에서도 참이었고, 원격 디버깅 활성은 자동화 브라우저의

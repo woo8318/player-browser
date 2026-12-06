@@ -77,6 +77,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.playerbrowser.app.data.UsageFeature
+import com.playerbrowser.app.data.UsageStats
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -171,10 +173,14 @@ internal fun TabSwitcherOverlay(
                         TextButton(onClick = {
                             selectedIds = tabs.map { it.id }.toSet()
                         }) { Text("전체") }
-                        IconButton(onClick = { pendingMoveTargets = selectedIds.toList() }) {
+                        IconButton(onClick = {
+                            UsageStats.hit(UsageFeature.TABS_MULTI_SELECT)
+                            pendingMoveTargets = selectedIds.toList()
+                        }) {
                             Icon(Icons.Filled.Folder, contentDescription = "move to group")
                         }
                         IconButton(onClick = {
+                            UsageStats.hit(UsageFeature.TABS_MULTI_SELECT)
                             onCloseMany(selectedIds.toList())
                             selectedIds = emptySet()
                         }) {
@@ -225,12 +231,14 @@ internal fun TabSwitcherOverlay(
             val groupDrag = dragState.draggingGroupId
             if (groupDrag != null) {
                 dragState.resolveGroupDrop()?.let { res ->
+                    UsageStats.hit(UsageFeature.TABS_GROUP_REORDER)
                     onReorderGroup(groupDrag, res.anchorGroupId, res.placeAfter)
                 }
             } else {
                 val ids = dragState.draggingIds
                 val res = dragState.resolve()
                 if (ids != null && res != null) {
+                    UsageStats.hit(UsageFeature.TABS_DRAG)
                     val group = res.sectionKey.takeUnless { it == UNGROUPED_SECTION_KEY }
                     if (ids.size == 1 && res.anchorTabId != null) {
                         onMoveTab(ids.first(), res.anchorTabId, res.placeAfter, group)
@@ -305,19 +313,28 @@ internal fun TabSwitcherOverlay(
                                 onMoveUp = if (section.group != null &&
                                     groups.indexOfFirst { it.id == section.group.id } > 0
                                 ) {
-                                    { onMoveGroup(section.group.id, true) }
+                                    {
+                                        UsageStats.hit(UsageFeature.TABS_GROUP_REORDER)
+                                        onMoveGroup(section.group.id, true)
+                                    }
                                 } else null,
                                 onMoveDown = if (section.group != null &&
                                     groups.indexOfFirst { it.id == section.group.id }
                                         .let { it in 0 until groups.lastIndex }
                                 ) {
-                                    { onMoveGroup(section.group.id, false) }
+                                    {
+                                        UsageStats.hit(UsageFeature.TABS_GROUP_REORDER)
+                                        onMoveGroup(section.group.id, false)
+                                    }
                                 } else null,
                                 onCloseAll = if (section.tabs.isNotEmpty()) {
                                     { onCloseMany(section.tabs.map { it.id }) }
                                 } else null,
                                 onNewTab = if (section.group != null) {
-                                    { onNewTab(section.group.id) }
+                                    {
+                                        UsageStats.hit(UsageFeature.TABS_GROUP_NEW_TAB)
+                                        onNewTab(section.group.id)
+                                    }
                                 } else null
                             )
                         }
@@ -369,10 +386,19 @@ internal fun TabSwitcherOverlay(
                                 }
                                 onClose(tab.id)
                             },
-                            onDuplicate = { onDuplicate(tab.id) },
-                            onMoveRequest = { pendingMoveTargets = listOf(tab.id) },
+                            onDuplicate = {
+                                UsageStats.hit(UsageFeature.TABS_CARD_DUPLICATE)
+                                onDuplicate(tab.id)
+                            },
+                            onMoveRequest = {
+                                UsageStats.hit(UsageFeature.TABS_GROUP_MOVE)
+                                pendingMoveTargets = listOf(tab.id)
+                            },
                             onRemoveFromGroup = if (tab.groupId != null) {
-                                { onMoveToGroup(listOf(tab.id), null) }
+                                {
+                                    UsageStats.hit(UsageFeature.TABS_GROUP_MOVE)
+                                    onMoveToGroup(listOf(tab.id), null)
+                                }
                             } else null
                         )
                     }
@@ -437,6 +463,7 @@ internal fun TabSwitcherOverlay(
     if (newGroupDialog) {
         NewGroupDialog(
             onCreate = { name, color ->
+                UsageStats.hit(UsageFeature.TABS_GROUP_CREATE)
                 val id = onAddGroup(name, color)
                 newGroupDialog = false
                 val targets = pendingMoveTargets

@@ -109,6 +109,7 @@ URL 입력으로 웹을 탐색하고, 동영상 제스처 컨트롤·광고 차�
 - **HTTP/HTTPS 프록시** — 인증 포함 외부 프록시 경유 (WebView 트래픽)
 - **크래시 로깅** — `Thread.setDefaultUncaughtExceptionHandler` + `WebViewClient.onRenderProcessGone`으로 메인 프로세스/WebView 렌더러 충돌을 `filesDir/crashes/`에 영구 저장. 디버그 로그 화면에서 조회/복사.
 - **인앱 디버그 로그** — `DebugLog`가 SNI 우회 / 광고 차단 / 캐스트 / 캡차 감지 이벤트 등을 메모리 링버퍼 + 화면에 표시
+- **기능 사용 기록 (v1.3.111)** — 어떤 기능을 실제로 쓰는지 **기능별 사용 횟수와 마지막 사용일**을 쌓아, 안 쓰는 기능을 정리할 때 근거로 삼습니다. **설정 → "기능 사용 기록 보기"**에서 "한 번도 안 쓴 기능"이 맨 위에, 그 아래 쓴 기능이 적게 쓴 순으로 나오고, 기록을 시작한 날·앱을 쓴 날 수·설정 토글 상태가 함께 보입니다. **"전체 복사"**로 표 전체를 텍스트로 복사할 수 있고 **"기록 초기화"**로 오늘부터 다시 셀 수 있습니다. 세는 대상은 ⋮ 메뉴 항목, 링크·영상 길게 누르기 메뉴, 탭 스위처 동작(복제·그룹·드래그·여러 탭 선택), 풀스크린 제스처(볼륨·밝기·±10초·영상 전환·핀치 줌), 플레이어·다운로드·Chromecast, 그리고 자동으로 도는 기능(우리 플레이어 자동 교체·이어보기·주소 자동 복구·이미지 자동 정렬·숨긴 요소/방문 표시가 걸리는 사이트의 페이지 열기)입니다. 메뉴 항목은 **누른 횟수**로 셉니다(그 뒤 동작이 실패했거나 취소해도 한 번으로 침). **기기 안에만 저장되고 기능 이름과 횟수만 남깁니다 — 주소·제목은 기록하지 않습니다.** 광고 차단·쿠키 배너·SNI 우회·페이지 안 제스처(더블탭 ±10초 등)·멈춤 감시는 페이지 안이나 네트워크에서 조용히 도는 기능이라 횟수를 세지 않습니다(설정 상태로 판단). 기록은 이 버전을 설치한 뒤부터 쌓입니다
 
 ## 갤럭시 S24에 설치하기
 
@@ -164,6 +165,7 @@ app/src/main/
       TabWebStateStore.kt               # 탭별 WebView 뒤로/앞으로 히스토리 저장 (saveState/restoreState Bundle) + 탭 복제용 블롭 복사
       WatchProgressStore.kt             # 동영상 이어보기 위치 저장 (SharedPreferences JSON)
       ElementHideStore.kt               # 사이트별 숨길 요소 선택자 저장 (SharedPreferences JSON)
+      UsageStats.kt                     # 기능 사용 기록 — 기능 목록(UsageFeature) + 횟수·마지막 사용일 (SharedPreferences, 기기 안에만)
     network/                            # 네트워크 인터셉트 / 프록시 / 진단
       AdBlocker.kt / AdBlockSwitch.kt   # 광고 차단
       CookieBannerKiller.kt / CookieBannerSwitch.kt  # 쿠키 동의 배너 자동 거부
@@ -184,6 +186,7 @@ app/src/main/
       TabDragAndDrop.kt                 # 탭 카드/그룹 헤더 포인터 드래그 → 그룹 이동 + 탭 사이 재정렬 + 그룹 순서변경 (상태 + 소스/드롭영역/컨테이너 모디파이어)
       BookmarksScreen.kt / HistoryScreen.kt
       SettingsScreen.kt / SettingsViewModel.kt
+      UsageStatsScreen.kt               # 설정 → 기능 사용 기록 (안 쓴 기능 먼저, 전체 복사 / 초기화)
       DebugLogScreen.kt                 # 로그 + 충돌 기록 뷰어
       ElementHideUi.kt                  # 요소 숨기기 하단 바 + 숨긴 요소 관리 대화상자
       UpdateDialog.kt / ErrorPage.kt

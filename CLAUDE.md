@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.112.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기, 이름 변경) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.113.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -55,7 +55,7 @@ app/src/main/
     update/                       # GitHub Releases 조회(403/429 시 API 없는 폴백) + PackageInstaller 세션 설치 + UpdateInstallReceiver
     player/
       VideoPlayerActivity.kt      # Media3 전용 플레이어: Referer/Cookie/UA 주입, 제스처, 이어보기, 다운로드 캐시 읽기, onPlayerError 로깅 + 재시도 사다리 attempt 0~2
-      DownloadCenter.kt / VideoDownloadService.kt # DownloadManager + SimpleCache(NoOpCacheEvictor), HLS 는 DownloadHelper, ResolvingDataSource 헤더 재부착, 포그라운드 서비스
+      DownloadCenter.kt / VideoDownloadService.kt # DownloadManager + SimpleCache(NoOpCacheEvictor), HLS 는 DownloadHelper, ResolvingDataSource 헤더 재부착, 포그라운드 서비스, 사용자가 준 이름(prefs `titles`)
     web/
       WebAssetLoader.kt / IframeScriptInjector.kt(cross-origin iframe HTML 에 JS prepend) / BrowserEnvPatch.kt(document-start 환경 정규화)
       ChildFrameGestureInjector.kt  # 자식 프레임 제스처 JS — `addDocumentStartJavaScript` 등록(네트워크 무관). 최상위는 즉시 반환, 챌린지 호스트/경로/제목 제외, `DOMContentLoaded` 실행. 격리 페이지 iframe 의 유일한 경로 (v1.3.105)
@@ -138,6 +138,7 @@ app/src/main/
 - 다운로드 셋: (1) **`NoOpCacheEvictor` 필수**(축출 캐시는 받은 영상을 지운다), (2) 재생 캐시는 읽기 전용(`setCacheWriteDataSinkFactory(null)` + `FLAG_IGNORE_CACHE_ON_ERROR`), (3) `ResolvingDataSource` 로 요청마다 호스트별 Referer/UA + 라이브 Cookie 재부착(HLS 는 조각 URI 만 보인다).
 - HLS 재생은 `DownloadCenter.mediaItemFor(url)`(`streamKeys` 포함) 로 — 없으면 다운로드본과 다른 렌디션을 받아 두 번 받는다. 큐잉 직후 인덱스 공백은 `pendingRequests` 가 메운다. 재생은 `enqueue` 콜백에서 띄운다(HLS `DownloadHelper.prepare` 는 비동기).
 - `getScheduler()` 는 `null`(부팅 권한 회피) — 대신 `MainActivity.onStart` 의 `resumeInterrupted` 가 큐 상태를 세어 0이면 아무것도 안 하고, 있으면 포그라운드 서비스로 재개. 일시정지 항목은 건드리지 않는다.
+- 다운로드 이름 변경(v1.3.113, 목록에서 길게 누르기): 사용자가 준 이름은 `DownloadCenter` 의 SharedPreferences `titles`(다운로드 id → 이름)에 **따로** 둔다. **`DownloadRequest.data` 를 고치겠다고 같은 id 로 다시 `addDownload` 하지 말 것** — `DownloadManager.mergeRequest` 가 다 받은 다운로드를 `QUEUED` 로 되돌려 처음부터 다시 받는다. 이름은 **표시용 이름표**일 뿐이다(목록·플레이어 제목·Cast 제목) — 이어보기 키(Referer)·캐시 키·다운로드 id 로 쓰지 말 것. 입력은 `sanitizeTitle`(한 줄, 제어문자 제거, 120자)을 거치고 빈 이름은 원래 제목으로 복귀. 다운로드 id 가 URL 이라 **남은 이름은 같은 영상을 다시 받을 때 되살아난다** — `remove()` 의 `forgetTitle` 과 `rename` 의 `STATE_REMOVING` 거부를 빼지 말 것. 이름 변경 창의 포커스 요청은 `AlertDialog` **내용 슬롯 안에서**, 창이 포커스를 받은 뒤(`LocalWindowInfo.isWindowFocused`)에 — 바깥에서 하면 예외가 `runCatching` 에 삼켜져 키보드가 조용히 안 뜬다.
 - `DefaultLoadControl` min 30s / max 120s — `minBufferMs >= bufferForPlaybackAfterRebufferMs`, `maxBufferMs >= minBufferMs` 어기면 빌더가 던진다.
 
 ### 인라인 플레이어 (사이트 영상 자리 교체)

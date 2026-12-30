@@ -55,6 +55,8 @@ object DownloadCenter {
     private const val TAG = "Download"
     private const val PREFS_NAME = "video_downloads"
     private const val KEY_HEADERS = "headers"
+    private const val KEY_TITLES = "titles"
+    private const val MAX_TITLE_LENGTH = 120
     private const val CACHE_DIR = "video-downloads"
     private const val MAX_PARALLEL = 2
     private const val MAX_PENDING = 16
@@ -75,6 +77,12 @@ object DownloadCenter {
     // runs a destructive migration that would wipe bookmarks and history.
     private val headerCache = HashMap<String, Map<String, String>>()
     private var headersLoaded = false
+
+    // download id -> the name the user gave it. Kept beside the index, not in it:
+    // a DownloadRequest's data can only be replaced by adding the download again,
+    // and DownloadManager answers that by re-queueing a finished download.
+    private val titleCache = HashMap<String, String>()
+    private var titlesLoaded = false
 
     // Requests handed to the service but not yet visible in its index. Adding a
     // download is an intent round-trip, so "download and watch now" would launch
@@ -215,6 +223,77 @@ object DownloadCenter {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    // ---- user-given names ---------------------------------------------------
+
+    /**
+     * Give the download [id] a name of the user's choosing; a blank [newTitle]
+     * goes back to the title it was queued with. Returns the name now in effect,
+     * or null when it is the original one again (or the download is gone).
+     *
+     * The name is what the list shows and what the player, the Cast receiver and
+     * the relay notification are handed - nothing on disk is keyed by it.
+     */
+    @Synchronized
+    fun rename(context: Context, id: String, newTitle: String): String? {
+        val state = runCatching {
+            manager(context).downloadIndex.getDownload(id)?.state
+        }.getOrNull()
+        // One on its way out counts as gone: ids are URLs, so a name stored now
+        // would outlive it and turn up on a later download of the same video.
+        if (state == null || state == Download.STATE_REMOVING) return null
+        loadTitles(context)
+        val title = sanitizeTitle(newTitle)
+        if (title.isEmpty()) titleCache.remove(id) else titleCache[id] = title
+        persistTitles(context)
+        return title.ifEmpty { null }
+    }
+
+    /** One line, no control characters, bounded - this is typed-in text. */
+    fun sanitizeTitle(raw: String): String =
+        raw.map { if (it.isISOControl()) ' ' else it }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(MAX_TITLE_LENGTH)
+            // The cut can land inside an emoji; half a surrogate pair is not text.
+            .let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+            .trim()
+
+    @Synchronized
+    private fun titleOverrides(context: Context): Map<String, String> {
+        loadTitles(context)
+        return HashMap(titleCache)
+    }
+
+    @Synchronized
+    private fun forgetTitle(context: Context, id: String) {
+        loadTitles(context)
+        if (titleCache.remove(id) != null) persistTitles(context)
+    }
+
+    private fun loadTitles(context: Context) {
+        if (titlesLoaded) return
+        titlesLoaded = true
+        val raw = runCatching { prefs(context).getString(KEY_TITLES, null) }.getOrNull() ?: return
+        runCatching {
+            val root = JSONObject(raw)
+            val ids = root.keys()
+            while (ids.hasNext()) {
+                val id = ids.next()
+                val title = sanitizeTitle(root.optString(id))
+                if (title.isNotEmpty()) titleCache[id] = title
+            }
+        }.onFailure { DebugLog.e(TAG, "이름 로드 실패: ${it.message}") }
+    }
+
+    private fun persistTitles(context: Context) {
+        runCatching {
+            val root = JSONObject()
+            titleCache.forEach { (id, title) -> root.put(id, title) }
+            prefs(context).edit().putString(KEY_TITLES, root.toString()).apply()
+        }.onFailure { DebugLog.e(TAG, "이름 저장 실패: ${it.message}") }
+    }
+
     // ---- enqueue ----------------------------------------------------------
 
     /**
@@ -326,8 +405,9 @@ object DownloadCenter {
     /** Every known download, newest first. An unreadable index yields an empty list, never a crash. */
     fun downloads(context: Context): List<DownloadEntry> = runCatching {
         val out = ArrayList<DownloadEntry>()
+        val names = titleOverrides(context)
         manager(context).downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) out.add(toEntry(cursor.download))
+            while (cursor.moveToNext()) out.add(toEntry(cursor.download, names))
         }
         out.sortedByDescending { it.updatedAt }
     }.getOrElse {
@@ -432,6 +512,9 @@ object DownloadCenter {
             DownloadService.sendRemoveDownload(
                 context, VideoDownloadService::class.java, id, /* foreground = */ true
             )
+        }.onSuccess {
+            // Only once the removal is on its way - a refused one keeps its name.
+            forgetTitle(context, id)
         }.onFailure { DebugLog.e(TAG, "다운로드 삭제 실패: ${it.message}") }
     }
 
@@ -518,9 +601,10 @@ object DownloadCenter {
         runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /** Flatten Media3's [Download] so no unstable type leaks into the UI layer. */
-    private fun toEntry(d: Download): DownloadEntry {
+    private fun toEntry(d: Download, names: Map<String, String>): DownloadEntry {
         val meta = runCatching { JSONObject(String(d.request.data)) }.getOrNull()
         val url = d.request.uri.toString()
+        val originalTitle = meta?.optString(META_TITLE).orEmpty().ifBlank { fallbackTitle(url) }
         val status = when (d.state) {
             Download.STATE_COMPLETED -> DownloadStatus.COMPLETED
             Download.STATE_FAILED -> DownloadStatus.FAILED
@@ -532,7 +616,8 @@ object DownloadCenter {
         return DownloadEntry(
             id = d.request.id,
             url = url,
-            title = meta?.optString(META_TITLE).orEmpty().ifBlank { fallbackTitle(url) },
+            title = names[d.request.id] ?: originalTitle,
+            originalTitle = originalTitle,
             pageUrl = meta?.optString(META_PAGE).orEmpty(),
             status = status,
             // percentDownloaded is NaN until the total length is known.
@@ -556,7 +641,10 @@ enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, REMO
 data class DownloadEntry(
     val id: String,
     val url: String,
+    /** What the list shows: the user's name for it when there is one. */
     val title: String,
+    /** The page title it was queued with. */
+    val originalTitle: String,
     val pageUrl: String,
     val status: DownloadStatus,
     val percent: Float,

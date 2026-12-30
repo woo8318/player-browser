@@ -3,7 +3,8 @@ package com.playerbrowser.app.ui
 import android.content.Context
 import android.webkit.CookieManager
 import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +23,17 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +43,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
@@ -72,6 +81,9 @@ fun DownloadsScreen(onBack: () -> Unit) {
     var usedBytes by remember { mutableStateOf(0L) }
 
     var castConnected by remember { mutableStateOf(false) }
+    // The row being renamed. A snapshot on purpose: the list is re-read every
+    // second and the dialog must not jump to whatever replaced the entry.
+    var renaming by remember { mutableStateOf<DownloadEntry?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -120,6 +132,16 @@ fun DownloadsScreen(onBack: () -> Unit) {
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Long-press is invisible until someone says so. A line in the list
+            // rather than in the top bar: there it would be cut off at large fonts.
+            item(key = RENAME_HINT_KEY) {
+                Text(
+                    "항목을 길게 누르면 이름을 바꿀 수 있어요",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)
+                )
+            }
             items(entries, key = { it.id }) { entry ->
                 DownloadRow(
                     entry = entry,
@@ -152,6 +174,7 @@ fun DownloadsScreen(onBack: () -> Unit) {
                         DownloadCenter.setPaused(context, entry.id, entry.status != DownloadStatus.PAUSED)
                     },
                     onRetry = { DownloadCenter.retry(context, entry.id) },
+                    onRename = { renaming = entry },
                     onDelete = {
                         DownloadCenter.remove(context, entry.id)
                         Toast.makeText(context, "삭제했어요", Toast.LENGTH_SHORT).show()
@@ -161,6 +184,92 @@ fun DownloadsScreen(onBack: () -> Unit) {
             }
         }
     }
+
+    renaming?.let { target ->
+        RenameDialog(
+            entry = target,
+            onDismiss = { renaming = null },
+            onSave = { typed ->
+                renaming = null
+                val wanted = DownloadCenter.sanitizeTitle(typed)
+                // Unchanged, or emptied while it already carries its original name.
+                // Both sides sanitized: a page title can be long or oddly spaced,
+                // and saving it untouched must not count as a rename.
+                val unchanged = wanted == DownloadCenter.sanitizeTitle(target.title) ||
+                    (wanted.isEmpty() && target.title == target.originalTitle)
+                if (!unchanged) {
+                    val applied = DownloadCenter.rename(context, target.id, wanted)
+                    // Show it now rather than at the next one-second tick.
+                    entries = DownloadCenter.downloads(context)
+                    // A null answer to a non-empty name means the download was
+                    // removed while the dialog was open; for an emptied name null
+                    // is also the success answer, so ask the fresh list.
+                    val gone = applied == null && (wanted.isNotEmpty() ||
+                        entries.none { it.id == target.id && it.status != DownloadStatus.REMOVING })
+                    if (!gone) UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_RENAME)
+                    val message = when {
+                        gone -> "이름을 바꾸지 못했어요 — 목록에서 사라진 항목이에요 [rename:gone]"
+                        applied != null -> "이름을 바꿨어요"
+                        else -> "원래 이름으로 되돌렸어요"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+}
+
+// Download ids are URLs, so this cannot collide with one.
+private const val RENAME_HINT_KEY = "hint:rename"
+
+/**
+ * Name a download. The name is only a label - it is what the list, the player
+ * title and the TV show - so an empty field simply restores the page title the
+ * video was queued with.
+ */
+@Composable
+private fun RenameDialog(
+    entry: DownloadEntry,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    // Pre-selected, so typing replaces the old name and a tap edits it instead.
+    var field by remember(entry.id) {
+        mutableStateOf(TextFieldValue(entry.title, TextRange(0, entry.title.length)))
+    }
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("이름 변경") },
+        text = {
+            // Must live in here: the dialog is its own window and composes later
+            // than its caller, where the field does not exist yet and the request
+            // throws. Waiting for window focus is what lets the keyboard open.
+            val windowFocused = LocalWindowInfo.current.isWindowFocused
+            LaunchedEffect(windowFocused) {
+                if (windowFocused) runCatching { focus.requestFocus() }
+            }
+            OutlinedTextField(
+                value = field,
+                onValueChange = { field = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                maxLines = 3,
+                supportingText = {
+                    Text(
+                        if (entry.title != entry.originalTitle) {
+                            "비워 두면 원래 이름으로 돌아갑니다: ${entry.originalTitle}"
+                        } else {
+                            "비워 두면 원래 이름으로 돌아갑니다"
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
+        },
+        confirmButton = { TextButton(onClick = { onSave(field.text) }) { Text("저장") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
+    )
 }
 
 /** Play a downloaded (or downloading) video on the connected TV, via the phone relay. */
@@ -186,6 +295,7 @@ private fun castDownload(context: Context, entry: DownloadEntry) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadRow(
     entry: DownloadEntry,
@@ -193,12 +303,20 @@ private fun DownloadRow(
     onPlay: () -> Unit,
     onTogglePause: () -> Unit,
     onRetry: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = entry.playable) { onPlay() }
+            // Tap plays, long-press renames. A failed entry cannot be played but
+            // can still be named, so the row stays enabled and the tap is guarded.
+            .combinedClickable(
+                enabled = entry.status != DownloadStatus.REMOVING,
+                onClick = { if (entry.playable) onPlay() },
+                onLongClickLabel = "이름 변경",
+                onLongClick = onRename
+            )
             .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

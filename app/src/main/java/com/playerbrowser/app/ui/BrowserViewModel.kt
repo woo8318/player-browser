@@ -464,12 +464,18 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggleBookmark() {
+    /**
+     * [liveTitle] is the page's title as the WebView has it right now. The tab's
+     * own title lags a page behind while that page is still loading, and would
+     * file the new address under the old page's name.
+     */
+    fun toggleBookmark(liveTitle: String? = null) {
         val s = activeTab.value
         if (!s.currentUrl.startsWith("http", ignoreCase = true)) return
+        val title = liveTitle?.takeIf { it.isNotBlank() } ?: s.currentTitle
         viewModelScope.launch {
             if (isCurrentBookmarked.value) repository.removeBookmark(s.currentUrl)
-            else repository.addBookmark(s.currentUrl, s.currentTitle.ifBlank { s.currentUrl })
+            else repository.addBookmark(s.currentUrl, title.ifBlank { s.currentUrl })
         }
     }
 

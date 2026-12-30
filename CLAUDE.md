@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기, 이름 변경) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로, TV 이어보기) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.114.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기, 이름 변경, 실패 코드) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로, TV 이어보기) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.115.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -55,7 +55,9 @@ app/src/main/
     update/                       # GitHub Releases 조회(403/429 시 API 없는 폴백) + PackageInstaller 세션 설치 + UpdateInstallReceiver
     player/
       VideoPlayerActivity.kt      # Media3 전용 플레이어: Referer/Cookie/UA 주입, 제스처, 이어보기, 다운로드 캐시 읽기, onPlayerError 로깅 + 재시도 사다리 attempt 0~2
-      DownloadCenter.kt / VideoDownloadService.kt # DownloadManager + SimpleCache(NoOpCacheEvictor), HLS 는 DownloadHelper, ResolvingDataSource 헤더 재부착, 포그라운드 서비스, 사용자가 준 이름(prefs `titles`)
+      DownloadCenter.kt / VideoDownloadService.kt # DownloadManager + SimpleCache(NoOpCacheEvictor), HLS 는 DownloadHelper, 다운로드별 다운로더(`OwnHeaderDownloaderFactory` — 자기 페이지 헤더 재부착), 실패 리스너, 포그라운드 서비스(받는 동안 웨이크락/Wi-Fi 락), 사용자가 준 이름(prefs `titles`)
+      DownloadEntry.kt            # 목록용 스냅샷(`DownloadEntry`/`DownloadStatus`) — Media3 타입 없음
+      DownloadFailure.kt          # 다운로드 실패 예외 분류(`[dl:<코드> <진행>% <분>m]`) + 기록(prefs `video_download_failures`) — Media3 는 실패 예외를 한 번 넘기고 버린다
     web/
       WebAssetLoader.kt / IframeScriptInjector.kt(cross-origin iframe HTML 에 JS prepend) / BrowserEnvPatch.kt(document-start 환경 정규화)
       ChildFrameGestureInjector.kt  # 자식 프레임 제스처 JS — `addDocumentStartJavaScript` 등록(네트워크 무관). 최상위는 즉시 반환, 챌린지 호스트/경로/제목 제외, `DOMContentLoaded` 실행. 격리 페이지 iframe 의 유일한 경로 (v1.3.105)
@@ -81,9 +83,10 @@ app/src/main/
 
 ## 검증
 
-- **테스트 인프라 없음.** 컴파일은 CI, 동작은 사용자가 실기기(S24)에서 확인. 로그는 대부분 받을 수 없다 — 그래서 실패 지점마다 **대괄호 코드 토스트**(`[tiny]`/`[error:… http=403]`/`[cast:load:…]`)를 띄우고 사용자가 코드만 알려주는 방식으로 진단한다. 새 실패 분기를 만들면 코드를 붙일 것.
+- **테스트 인프라 없음.** 컴파일은 CI, 동작은 사용자가 실기기(S24)에서 확인. 로그는 대부분 받을 수 없다 — 그래서 실패 지점마다 **대괄호 코드 토스트**(`[tiny]`/`[error:… http=403]`/`[cast:load:…]`/`[dl:http:403 62% 47m]`)를 띄우고 사용자가 코드만 알려주는 방식으로 진단한다. 새 실패 분기를 만들면 코드를 붙일 것.
 - JS 자산은 `node --check` + 필요 시 jsdom. `VisitedLinkKeys` 는 JVM 에서 컴파일해 JS 와 대조 가능.
 - 폰 중계의 순수 JVM 세 파일은 `debug-tools/relay-harness/run.sh <kotlinc lib 경로>` 로 로컬 검증한다(kotlinc 1.9.24 로 컴파일 → 루프백에서 가짜 업스트림으로 실제 HTTP 요청, 마지막 줄 `N checks, 0 failed`). 그 세 파일을 고치면 반드시 다시 돌릴 것.
+- 다운로드 실패 분류기(`player/DownloadFailure.kt`)는 `debug-tools/download-failure-check/run.sh <kotlinc lib 경로> "<의존성 클래스패스>"` 로 검증한다 — 실제 Media3 예외 객체를 만들어 코드·호스트·문구를 확인한다(마지막 줄 `N checks, 0 failed`). 순수 JVM 이 아니라 media3·guava·coroutines 와 **실행 가능한** android jar(robolectric `android-all`)가 클래스패스에 있어야 한다.
 - 충돌: 설정 → 디버그 로그 상단 "충돌 기록" (`filesDir/crashes/`).
 
 ## 핵심 규칙 (“잡지 말 것”)
@@ -95,6 +98,7 @@ app/src/main/
 - `CrashRecorder.install` 은 기존 핸들러를 체이닝한다 — 끊지 말 것. `onRenderProcessGone` 은 반드시 `true` 반환.
 - WebView 생성 시점에 읽히는 값(예: `EnvSpoofSwitch`)은 DataStore 비동기 미러를 기다릴 수 없다 — 동기 SharedPreferences 미러 + `attach()` 를 `onCreate` 에서 먼저.
 - 상태 소유: WebView 콜백 람다는 `BrowserScreen` 이 네비게이션으로 빠져도 살아 있다 — 콜백이 쓰는 상태(`InlinePlayerController`, `webStates`, `thumbnails`)는 `RootNavigation` 에 둔다. WebView 콜백 안 토스트는 `applicationContext`.
+- 탭 제목(`state.currentTitle`)은 **`onPageFinished` 에서만** 바뀌고 주소는 `onPageStarted` 에서 바뀐다 — 광고·iframe 이 많은 영상 페이지는 로딩이 끝나기 한참 전에 스트림이 잡힌다. **영상·즐겨찾기에 붙이는 제목은 `BrowserScreen.pageTitle()`**(`WebView.getTitle()`, 비어 있으면 상태 값)로 읽을 것(v1.3.115 — 새 영상이 이전 페이지 제목으로 저장됐다). `getTitle()` 은 Kotlin getter 라 챌린지 페이지에서도 안전하다. 페이지 주소(Referer·이어보기 키)는 종전대로 `state.currentUrl` — 제목 때문에 주소까지 `getUrl()` 로 바꾸지 말 것(`ResumeBridge` 키와 어긋난다).
 - 이름 있는 인자로 넘기는 람다의 암묵 라벨은 **호출한 함수 이름**이다 — `onError = onError@{ … }` 처럼 명시 라벨을 쓰고 지우지 말 것.
 
 ### 인터셉트 체인 (`shouldInterceptRequest`)
@@ -135,10 +139,13 @@ app/src/main/
 ### 내장 플레이어 / 다운로드
 - 헤더 주입(Referer/Cookie/UA)이 핵심. Referer 는 페이지 URL 이며 **이어보기 키(`resumeKey`)로도 쓰인다** — 캡처한 iframe Referer 를 `VideoPlayerActivity` 에 넘기지 말 것.
 - 재생 실패 사다리 `attempt` 0(다운로드본+캐시+이어보기) → 1(**`dataSourceFactory` 자체를** 네트워크로 교체) → 2(이어보기 위치까지 버림). "다른 경로로 재시도" 를 만들 때 바꾼 것이 정말 경로인지 확인할 것(v1.3.77 은 `MediaItem` 만 바꿔 캐시를 그대로 읽었다). 실패는 반드시 `onPlayerError` 로그 + 화면 표시 뒤에만 폴백.
-- 다운로드 셋: (1) **`NoOpCacheEvictor` 필수**(축출 캐시는 받은 영상을 지운다), (2) 재생 캐시는 읽기 전용(`setCacheWriteDataSinkFactory(null)` + `FLAG_IGNORE_CACHE_ON_ERROR`), (3) `ResolvingDataSource` 로 요청마다 호스트별 Referer/UA + 라이브 Cookie 재부착(HLS 는 조각 URI 만 보인다).
+- 다운로드 셋: (1) **`NoOpCacheEvictor` 필수**(축출 캐시는 받은 영상을 지운다), (2) 재생 캐시는 읽기 전용(`setCacheWriteDataSinkFactory(null)` + `FLAG_IGNORE_CACHE_ON_ERROR`), (3) `ResolvingDataSource` 로 요청마다 **그 다운로드의** Referer/UA + 라이브 Cookie 재부착(HLS 는 조각 URI 만 보인다). 헤더는 다운로드마다 따로다(v1.3.115) — `OwnHeaderDownloaderFactory` 가 요청(`DownloadRequest.data` 의 페이지 주소)마다 다운로더를 만든다. **요청 호스트로 헤더를 찾는 공용 팩토리로 되돌리지 말 것** — 재생목록이 가리키는 조각 호스트는 아무도 등록한 적이 없어서 `HashMap` 의 임의 항목이 붙었고, 다른 사이트 영상을 큐에 넣는 순간 받고 있던 영상의 Referer 가 바뀔 수 있었다.
 - HLS 재생은 `DownloadCenter.mediaItemFor(url)`(`streamKeys` 포함) 로 — 없으면 다운로드본과 다른 렌디션을 받아 두 번 받는다. 큐잉 직후 인덱스 공백은 `pendingRequests` 가 메운다. 재생은 `enqueue` 콜백에서 띄운다(HLS `DownloadHelper.prepare` 는 비동기).
 - `getScheduler()` 는 `null`(부팅 권한 회피) — 대신 `MainActivity.onStart` 의 `resumeInterrupted` 가 큐 상태를 세어 0이면 아무것도 안 하고, 있으면 포그라운드 서비스로 재개. 일시정지 항목은 건드리지 않는다.
 - 다운로드 이름 변경(v1.3.113, 목록에서 길게 누르기): 사용자가 준 이름은 `DownloadCenter` 의 SharedPreferences `titles`(다운로드 id → 이름)에 **따로** 둔다. **`DownloadRequest.data` 를 고치겠다고 같은 id 로 다시 `addDownload` 하지 말 것** — `DownloadManager.mergeRequest` 가 다 받은 다운로드를 `QUEUED` 로 되돌려 처음부터 다시 받는다. 이름은 **표시용 이름표**일 뿐이다(목록·플레이어 제목·Cast 제목) — 이어보기 키(Referer)·캐시 키·다운로드 id 로 쓰지 말 것. 입력은 `sanitizeTitle`(한 줄, 제어문자 제거, 120자)을 거치고 빈 이름은 원래 제목으로 복귀. 다운로드 id 가 URL 이라 **남은 이름은 같은 영상을 다시 받을 때 되살아난다** — `remove()` 의 `forgetTitle` 과 `rename` 의 `STATE_REMOVING` 거부를 빼지 말 것. 이름 변경 창의 포커스 요청은 `AlertDialog` **내용 슬롯 안에서**, 창이 포커스를 받은 뒤(`LocalWindowInfo.isWindowFocused`)에 — 바깥에서 하면 예외가 `runCatching` 에 삼켜져 키보드가 조용히 안 뜬다.
+- **다운로드 실패 코드 (v1.3.115):** Media3 는 다운로드를 끝낸 예외를 리스너에 **한 번** 넘기고 버린다(`Download.failureReason` 은 늘 UNKNOWN). 그래서 `DownloadCenter.failureListener` 가 그 자리에서 `DownloadFailures.classify` 로 분류해 prefs 에 남기고, 목록·토스트가 `[dl:<코드> <진행>% <분>m]` + 실패한 요청의 호스트를 보여준다. **코드 읽는 법:** `http:<상태>`(401/403/410 = 거부·주소 만료, 429/5xx = 서버가 막음) / `timeout`·`socket`·`eof`·`tls` 뒤의 `:open`(응답도 못 받음)·`:read`(받는 중 끊김) / `dns` / `connect` / `disk:full`·`disk` / `parse`·`ctype`(영상이 아닌 응답) / `range` / `net:<Media3 오류 코드>` / `io:`·`err:<클래스>`. `<분>` 은 큐에 넣은(또는 ↻ 한) 뒤 지난 시간이다 — ↻ 직후 `0m` 으로 또 `http:403` 이면 주소가 죽은 것. 실패가 아닌 상태가 되면(↻·완료·삭제) 기록을 지우고, 목록은 **실패 상태일 때만** 기록을 보여준다(id 가 URL 이라 남은 기록이 같은 주소의 다음 다운로드에 붙지 않게). **코드·토스트·목록에 전체 URL 금지**(호스트만 — 쿼리에 토큰). 분류기는 예외 사슬 전체를 본다(바깥 예외는 대개 `HttpDataSourceException` 껍데기) — 분류를 고치면 `debug-tools/download-failure-check/run.sh` 를 다시 돌릴 것.
+- **다운로드 인내·락 (v1.3.115):** `MIN_RETRY_COUNT = 30` — Media3 기본 5 는 **새 바이트 없이 연속 6번 실패(기다림 0~4초, 합쳐 약 10초)** 면 포기라, 신호가 잠깐 약해지거나 망이 바뀌는 순간을 못 넘긴다. 30 은 즉시 실패 기준 2분 남짓(요청이 타임아웃까지 가면 10분쯤) — 그동안 목록에는 "받는 중" 으로 보이고 동시 슬롯 2개 중 하나를 쓴다(주소가 죽은 영상도 마찬가지). 받는 동안 `VideoDownloadService` 가 웨이크락(10분 타임아웃, 1초 알림 틱에서 60초마다 재무장)과 Wi-Fi 락을 잡고, 받는 것이 없어지면(틱·`onIdle`·`onDestroy`) 놓는다 — 포그라운드 서비스는 프로세스만 살릴 뿐 CPU 는 재운다. 실효가 있는 쪽은 웨이크락이다: Wi-Fi 락(`WIFI_MODE_FULL_HIGH_PERF`)은 API 34 부터 `LOW_LATENCY` 로 대체되어 **화면이 켜져 있고 앱이 앞에 있을 때만** 동작한다(공식 문서) — "화면이 꺼져도 Wi-Fi 유지" 라고 믿지 말 것. 타임아웃 없는 `acquire()` 로 바꾸지 말 것. `onIdle` 해제를 빼지 말 것(네트워크 대기 중에는 틱이 멈춰 Wi-Fi 락이 대기 내내 잡힌다).
+- **다운로드 실패 — 미확정:** 사용자 기기에서 "받다가 실패" 한 원인은 v1.3.115 시점에 **확인되지 않았다.** 위 보강(인내·락·다운로드별 헤더)은 코드에서 찾은 약점이지 확인된 원인이 아니다 — 다음 보고의 `[dl:…]` 코드가 가른다. `http:403`/`410` 이 반복되면 다음 판은 "주소 갱신 후 이어받기" 다: HLS 는 재생목록이 다운로드 캐시에 남아 **조각 주소가 처음 받은 때 것으로 고정**되고(토큰이 만료되면 ↻ 가 영영 실패), 단일 파일은 새 주소의 캐시 키가 달라 처음부터 다시 받게 된다.
 - `DefaultLoadControl` min 30s / max 120s — `minBufferMs >= bufferForPlaybackAfterRebufferMs`, `maxBufferMs >= minBufferMs` 어기면 빌더가 던진다.
 
 ### 인라인 플레이어 (사이트 영상 자리 교체)

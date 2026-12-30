@@ -398,6 +398,19 @@ fun BrowserScreen(
         } != null
     }
 
+    // The title to label a video (or a bookmark) with, asked of the WebView at
+    // the moment it is needed. The tab's title in state only moves when a page
+    // has *finished* loading, while its URL moves as soon as the next page
+    // starts - and a video page heavy with ads and iframes plays, and gets its
+    // stream sniffed, long before it finishes. Reading the state there named a
+    // download after the page the user had just left (v1.3.115). WebView.getTitle
+    // is a plain getter: no script runs, so it is safe on any page.
+    val pageTitle: () -> String = {
+        runCatching { activeWebState.webView.title }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: state.currentTitle
+    }
+
     // "No stream" used to be the end of the conversation: the toast says our
     // matcher missed, never what it missed, so every site that failed became a
     // guessing game about URL shapes. Dump the page's unrecognised requests to
@@ -433,7 +446,7 @@ fun BrowserScreen(
             // The page address is the watch-position key everywhere else (the
             // page's own video, the phone player), so the TV shares that position.
             val source = CastSource(
-                candidate.url, candidate.mime, state.currentTitle, sets,
+                candidate.url, candidate.mime, pageTitle(), sets,
                 resumeKey = state.currentUrl
             )
             CastSessionBridge.castNow(context, source) { outcome ->
@@ -488,7 +501,7 @@ fun BrowserScreen(
                 cookie = cookie,
                 userAgent = ua,
                 mime = candidate.mime,
-                title = state.currentTitle
+                title = pageTitle()
             )
         }
     }
@@ -512,7 +525,7 @@ fun BrowserScreen(
                 context = context,
                 url = candidate.url,
                 mime = candidate.mime,
-                title = state.currentTitle,
+                title = pageTitle(),
                 pageUrl = state.currentUrl,
                 userAgent = ua
             ) { ok, message ->
@@ -741,7 +754,7 @@ fun BrowserScreen(
                 referer = if (captured) candidate.referer else state.currentUrl,
                 cookie = cookie,
                 userAgent = ua,
-                title = state.currentTitle,
+                title = pageTitle(),
                 origin = candidate.origin
             ),
             req.rect
@@ -796,7 +809,7 @@ fun BrowserScreen(
                     )
                     IconButton(onClick = {
                         UsageStats.hit(UsageFeature.BAR_BOOKMARK_TOGGLE)
-                        viewModel.toggleBookmark()
+                        viewModel.toggleBookmark(pageTitle())
                     }) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,

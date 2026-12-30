@@ -339,7 +339,8 @@ private fun DownloadRow(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 2,
+                // A failure carries its code on one line and what to do on the next.
+                maxLines = if (entry.status == DownloadStatus.FAILED) 4 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (entry.status == DownloadStatus.DOWNLOADING || entry.status == DownloadStatus.PAUSED) {
@@ -413,7 +414,12 @@ private fun statusLine(entry: DownloadEntry): String = when (entry.status) {
     DownloadStatus.PAUSED ->
         "일시정지 · ${formatBytes(entry.bytesDownloaded)} · 바로 볼 수 있어요"
     DownloadStatus.QUEUED -> "대기 중 · 지금도 볼 수 있어요"
-    DownloadStatus.FAILED -> "실패 · 다시 시도할 수 있어요"
+    // The bracketed code is the bug report: it is what the user reads back to us.
+    // A failure from before the reason was recorded has none.
+    DownloadStatus.FAILED -> entry.failure?.let { failure ->
+        val where = failure.host?.let { " · $it" }.orEmpty()
+        "실패 ${failure.tag}$where\n${failure.hint}"
+    } ?: "실패 · 다시 시도할 수 있어요"
     DownloadStatus.REMOVING -> "삭제 중"
 }
 

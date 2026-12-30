@@ -3,6 +3,7 @@ package com.playerbrowser.app.player
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
+import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.StreamKey
@@ -17,15 +18,20 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadHelper
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import androidx.media3.exoplayer.offline.Downloader
+import androidx.media3.exoplayer.offline.DownloaderFactory
 import com.playerbrowser.app.network.DebugLog
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
@@ -41,13 +47,17 @@ import java.util.concurrent.Executors
  * and the playback cache are one [SimpleCache], so a finished download is a cache
  * hit for the exact URIs playback later asks for.
  *
- * Per-download headers: these CDNs check Referer / Cookie, but a [DownloadManager]
- * has a single global [DataSource.Factory] and for HLS it only ever sees *segment*
- * URIs, never the playlist we started from. So every request is rewritten through
- * a [ResolvingDataSource] that re-attaches the page context, looked up **by host**
- * (segments live on the host the playlist named) with the Cookie read live from
+ * Per-download headers: these CDNs check Referer / Cookie, and for HLS a data
+ * source only ever sees *segment* URIs, never the playlist we started from. So
+ * each download gets its own downloader ([OwnHeaderDownloaderFactory]) whose
+ * requests are rewritten through a [ResolvingDataSource] that re-attaches the
+ * page the download was queued from, with the Cookie read live from
  * [CookieManager] so a refreshed session is picked up instead of going stale
  * mid-download.
+ *
+ * Failures: Media3 hands the exception that ended a download to listeners once
+ * and keeps nothing, so [failureListener] classifies it on the spot and
+ * [DownloadFailures] stores the verdict for the list to show.
  */
 @UnstableApi
 object DownloadCenter {
@@ -60,6 +70,16 @@ object DownloadCenter {
     private const val CACHE_DIR = "video-downloads"
     private const val MAX_PARALLEL = 2
     private const val MAX_PENDING = 16
+    private const val DOWNLOAD_THREADS = 3
+    private const val TOAST_TITLE_LENGTH = 30
+    private const val LOG_MESSAGE_LENGTH = 200
+
+    // Media3 gives up after this many attempts in a row that fetch no new byte.
+    // Its default of 5 is about ten seconds of patience (the waits are 0-4s),
+    // which a weak-signal moment or a network hand-over outlasts; a download
+    // that takes an hour should not die of that. 30 is a little over two minutes
+    // of instantly failing requests, longer when each one has to time out.
+    private const val MIN_RETRY_COUNT = 30
 
     /** [DownloadRequest.data] payload, so the list can show something human. */
     private const val META_TITLE = "title"
@@ -115,29 +135,116 @@ object DownloadCenter {
     @Synchronized
     fun manager(context: Context): DownloadManager = managerRef ?: run {
         val ctx = context.applicationContext
+        // Same index and cache wiring as DownloadManager's five-argument
+        // constructor; spelled out so the downloader factory can be ours.
         val created = DownloadManager(
             ctx,
-            database(ctx),
-            cache(ctx),
-            downloadDataSourceFactory(ctx),
-            Executors.newFixedThreadPool(3)
+            DefaultDownloadIndex(database(ctx)),
+            OwnHeaderDownloaderFactory(ctx, cache(ctx), Executors.newFixedThreadPool(DOWNLOAD_THREADS))
         )
         created.maxParallelDownloads = MAX_PARALLEL
+        created.minRetryCount = MIN_RETRY_COUNT
+        created.addListener(failureListener(ctx))
         managerRef = created
         created
     }
 
+    /**
+     * A downloader per request, each sending the headers of the page *that*
+     * download came from.
+     *
+     * One shared factory could only look headers up by request host, and a
+     * playlist routinely names segments on hosts nobody queued anything from; for
+     * those the lookup fell back to whichever host entry happened to come last
+     * out of a hash map. Queueing a download from another site could therefore
+     * change the Referer of one already running.
+     */
+    private class OwnHeaderDownloaderFactory(
+        private val context: Context,
+        private val cache: Cache,
+        private val executor: Executor
+    ) : DownloaderFactory {
+        override fun createDownloader(request: DownloadRequest): Downloader {
+            val own = ownHeaders(context, request.uri.toString(), pageOf(request))
+            val cacheFactory = CacheDataSource.Factory()
+                .setCache(cache)
+                .setUpstreamDataSourceFactory(downloadDataSourceFactory(context, own))
+            return DefaultDownloaderFactory(cacheFactory, executor).createDownloader(request)
+        }
+    }
+
+    // ---- failures ---------------------------------------------------------
+
+    /**
+     * Records why a download failed, at the only moment that is knowable.
+     * Runs on the main looper, like every [DownloadManager.Listener] callback.
+     */
+    private fun failureListener(context: Context) = object : DownloadManager.Listener {
+        override fun onDownloadChanged(
+            downloadManager: DownloadManager,
+            download: Download,
+            finalException: Exception?
+        ) {
+            val id = download.request.id
+            if (download.state != Download.STATE_FAILED) {
+                // Retried, resumed or finished: the old verdict no longer describes it.
+                DownloadFailures.forget(context, id)
+                return
+            }
+            // Media3 1.4.1 reports a failure exactly once, with its exception. This
+            // only guards the verdict we hold against a version that reports a
+            // failed download again without one.
+            if (finalException == null && DownloadFailures.get(context, id) != null) return
+            val failure = describeFailure(download, finalException)
+            DownloadFailures.note(context, id, failure)
+            DebugLog.e(
+                TAG,
+                "다운로드 실패 ${failure.tag} host=${failure.host ?: "-"} — " +
+                    "${finalException?.javaClass?.simpleName}: " +
+                    finalException?.message.orEmpty().take(LOG_MESSAGE_LENGTH)
+            )
+            val title = runCatching { toEntry(download, titleOverrides(context), emptyMap()).title }
+                .getOrDefault("")
+            runCatching {
+                Toast.makeText(
+                    context,
+                    "다운로드 실패 ${failure.tag} — ${title.take(TOAST_TITLE_LENGTH)}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
+            DownloadFailures.forget(context, download.request.id)
+        }
+    }
+
+    private fun describeFailure(download: Download, error: Exception?): DownloadFailure {
+        val (code, host) = DownloadFailures.classify(error)
+        val percent = download.percentDownloaded.takeIf { it.isFinite() }?.toInt() ?: -1
+        // startTimeMs restarts on a retry, so this reads "since it was last set going".
+        val minutes = ((download.updateTimeMs - download.startTimeMs) / 60_000L)
+            .coerceIn(0L, 99_999L).toInt()
+        return DownloadFailure(code, host, percent, minutes, System.currentTimeMillis())
+    }
+
     // ---- data sources -----------------------------------------------------
 
-    /** Network factory for the downloader, with page headers re-attached per request. */
-    private fun downloadDataSourceFactory(context: Context): DataSource.Factory {
+    /**
+     * Network factory for one download: [own] headers plus the live cookie are
+     * attached to every request it makes, whatever host the request goes to.
+     */
+    private fun downloadDataSourceFactory(
+        context: Context,
+        own: Map<String, String>
+    ): DataSource.Factory {
         val ctx = context.applicationContext
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
         val resolver = ResolvingDataSource.Resolver { dataSpec ->
-            val extra = headersFor(ctx, dataSpec.uri)
+            val extra = requestHeaders(ctx, own, dataSpec.uri)
             if (extra.isEmpty()) dataSpec else dataSpec.withAdditionalHeaders(extra)
         }
         return ResolvingDataSource.Factory(http, resolver)
@@ -173,18 +280,50 @@ object DownloadCenter {
     }
 
     /**
-     * Referer / UA for this host, falling back to the most recent entry we know
-     * (a playlist can name segments on a sibling CDN host), plus the live cookie
-     * for this exact URL. Never throws: a header lookup must not kill a download.
+     * Referer / UA of the page the download of [url] was queued from. The page
+     * comes with the request itself ([pageUrl]); the host entry only fills in the
+     * User-Agent, and the Referer of a request too old to carry its page.
      */
     @Synchronized
-    private fun headersFor(context: Context, uri: Uri): Map<String, String> {
+    private fun ownHeaders(context: Context, url: String, pageUrl: String?): Map<String, String> {
         loadHeaders(context)
-        val base = headerCache[uri.host] ?: headerCache.values.lastOrNull() ?: emptyMap()
+        val known = headerCache[hostOf(url)]
+        val referer = pageUrl?.takeIf { it.isNotBlank() } ?: known?.get("Referer")
+        // Every entry carries the app's one User-Agent, so any of them will do.
+        val ua = known?.get("User-Agent")
+            ?: headerCache.values.firstNotNullOfOrNull { it["User-Agent"] }
+        val out = HashMap<String, String>()
+        if (!referer.isNullOrBlank()) out["Referer"] = referer
+        if (!ua.isNullOrBlank()) out["User-Agent"] = ua
+        return out
+    }
+
+    /** The page a request was queued from, out of its [DownloadRequest.data]. */
+    private fun pageOf(request: DownloadRequest): String? = runCatching {
+        JSONObject(String(request.data)).optString(META_PAGE)
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Headers for one request of a download: its [own] page headers (or, when it
+     * has none, whatever is known for the request host) plus the live cookie for
+     * this exact URL. Never throws: a header lookup must not kill a download.
+     */
+    private fun requestHeaders(
+        context: Context,
+        own: Map<String, String>,
+        uri: Uri
+    ): Map<String, String> {
+        val base = own.ifEmpty { hostHeaders(context, uri) }
         val cookie = runCatching {
             CookieManager.getInstance().getCookie(uri.toString())
         }.getOrNull()
         return if (cookie.isNullOrBlank()) base else base + ("Cookie" to cookie)
+    }
+
+    @Synchronized
+    private fun hostHeaders(context: Context, uri: Uri): Map<String, String> {
+        loadHeaders(context)
+        return headerCache[uri.host] ?: emptyMap()
     }
 
     private fun loadHeaders(context: Context) {
@@ -315,6 +454,7 @@ object DownloadCenter {
     ) {
         val ctx = context.applicationContext
         rememberHeaders(ctx, url, pageUrl, userAgent)
+        val own = ownHeaders(ctx, url, pageUrl)
 
         val existing = runCatching { manager(ctx).downloadIndex.getDownload(url) }.getOrNull()
         if (existing != null && existing.state != Download.STATE_FAILED) {
@@ -333,7 +473,7 @@ object DownloadCenter {
                 .setUri(url)
                 .setMimeType(resolvedMime)
                 .build()
-            enqueueViaHelper(ctx, item, url, data, onResult)
+            enqueueViaHelper(ctx, item, url, data, own, onResult)
         } else {
             val builder = DownloadRequest.Builder(url, Uri.parse(url)).setData(data)
             if (resolvedMime != null) builder.setMimeType(resolvedMime)
@@ -346,6 +486,7 @@ object DownloadCenter {
         item: MediaItem,
         url: String,
         data: ByteArray,
+        own: Map<String, String>,
         onResult: (Boolean, String) -> Unit
     ) {
         val helper = runCatching {
@@ -353,7 +494,8 @@ object DownloadCenter {
                 context,
                 item,
                 DefaultRenderersFactory(context),
-                downloadDataSourceFactory(context)
+                // The same headers the download itself will send.
+                downloadDataSourceFactory(context, own)
             )
         }.getOrElse {
             DebugLog.e(TAG, "HLS 준비 실패: ${it.message}")
@@ -406,8 +548,9 @@ object DownloadCenter {
     fun downloads(context: Context): List<DownloadEntry> = runCatching {
         val out = ArrayList<DownloadEntry>()
         val names = titleOverrides(context)
+        val failures = DownloadFailures.all(context)
         manager(context).downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) out.add(toEntry(cursor.download, names))
+            while (cursor.moveToNext()) out.add(toEntry(cursor.download, names, failures))
         }
         out.sortedByDescending { it.updatedAt }
     }.getOrElse {
@@ -437,7 +580,8 @@ object DownloadCenter {
             Download.STATE_DOWNLOADING -> "받는 중"
             Download.STATE_QUEUED -> "대기"
             Download.STATE_STOPPED -> "멈춤"
-            Download.STATE_FAILED -> "실패(이유 ${d.failureReason})"
+            Download.STATE_FAILED ->
+                "실패 ${DownloadFailures.get(context, d.request.id)?.tag ?: "[dl:기록 없음]"}"
             Download.STATE_REMOVING -> "삭제 중"
             Download.STATE_RESTARTING -> "재시작"
             else -> "상태 ${d.state}"
@@ -515,6 +659,7 @@ object DownloadCenter {
         }.onSuccess {
             // Only once the removal is on its way - a refused one keeps its name.
             forgetTitle(context, id)
+            DownloadFailures.forget(context, id)
         }.onFailure { DebugLog.e(TAG, "다운로드 삭제 실패: ${it.message}") }
     }
 
@@ -601,7 +746,11 @@ object DownloadCenter {
         runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() }
 
     /** Flatten Media3's [Download] so no unstable type leaks into the UI layer. */
-    private fun toEntry(d: Download, names: Map<String, String>): DownloadEntry {
+    private fun toEntry(
+        d: Download,
+        names: Map<String, String>,
+        failures: Map<String, DownloadFailure>
+    ): DownloadEntry {
         val meta = runCatching { JSONObject(String(d.request.data)) }.getOrNull()
         val url = d.request.uri.toString()
         val originalTitle = meta?.optString(META_TITLE).orEmpty().ifBlank { fallbackTitle(url) }
@@ -625,7 +774,10 @@ object DownloadCenter {
             bytesDownloaded = d.bytesDownloaded,
             contentLength = d.contentLength,
             updatedAt = d.updateTimeMs,
-            mime = d.request.mimeType
+            mime = d.request.mimeType,
+            // Only while it is failed: a verdict left behind by a missed removal
+            // must not show up on a later download of the same address.
+            failure = if (status == DownloadStatus.FAILED) failures[d.request.id] else null
         )
     }
 
@@ -634,22 +786,3 @@ object DownloadCenter {
             ?.takeIf { it.isNotBlank() }
             ?: url.substringBefore('?').substringAfterLast('/').ifBlank { "영상" }
 }
-
-enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, REMOVING }
-
-/** UI-facing snapshot of one download. Deliberately free of Media3 types. */
-data class DownloadEntry(
-    val id: String,
-    val url: String,
-    /** What the list shows: the user's name for it when there is one. */
-    val title: String,
-    /** The page title it was queued with. */
-    val originalTitle: String,
-    val pageUrl: String,
-    val status: DownloadStatus,
-    val percent: Float,
-    val bytesDownloaded: Long,
-    val contentLength: Long,
-    val updatedAt: Long,
-    val mime: String?
-)

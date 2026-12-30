@@ -15,25 +15,56 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.playerbrowser.app.cast.relay.CastRelay
+import com.playerbrowser.app.cast.relay.CastRelayService
 import com.playerbrowser.app.network.DebugLog
 import java.lang.ref.WeakReference
 
 /** Outcome of an explicit "send this stream to the receiver now" request. */
 enum class CastResult { LOADED, NO_SESSION, FAILED }
 
+/** What to send, plus the header sets the phone relay may try upstream. */
+data class CastSource(
+    val url: String,
+    val mime: String,
+    val title: String,
+    val headerSets: List<CastRelay.HeaderSet>
+)
+
+data class CastOutcome(
+    val result: CastResult,
+    val viaRelay: Boolean = false,
+    val device: String? = null,
+    val relayCode: String? = null
+)
+
+/** One toast line for an outcome; shared by the browser and the downloads list. */
+fun castOutcomeMessage(outcome: CastOutcome, streamUrl: String): String = when (outcome.result) {
+    CastResult.LOADED ->
+        if (outcome.viaRelay) {
+            "TV(${outcome.device ?: "Chromecast"})로 보냈어요 — 폰이 중계합니다"
+        } else {
+            val host = runCatching { Uri.parse(streamUrl).host }.getOrNull() ?: "?"
+            "폰 중계를 못 열어 원본 주소로 TV 에 보냈어요 [relay:${outcome.relayCode ?: "?"}] ($host)"
+        }
+    CastResult.NO_SESSION -> "먼저 상단 Cast 버튼으로 기기를 연결해 주세요"
+    CastResult.FAILED ->
+        "Chromecast 전송에 실패했어요 [cast:noclient]" +
+            (outcome.relayCode?.let { " [relay:$it]" } ?: "")
+}
+
 /**
- * Bridges the Cast framework's session lifecycle to the sniffed stream URL
- * for the page currently visible in the WebView. When the user picks a
- * receiver from the MediaRouteButton dialog, [SessionManagerListener] fires
- * and we push whatever HLS/MP4 URL the sniffer last captured.
+ * Follows the Cast framework's session lifecycle for the activity and owns the
+ * remote loads ([castNow]).
  *
- * Owns no UI — host activity calls [attach]/[detach] in onResume/onPause and
- * provides a callback that yields the current page's (url, title).
+ * Nothing is loaded from here on its own: connecting calls [onConnected] (the
+ * browser screen then sends whatever it has already captured), a resumed session
+ * is left alone so it does not overwrite what is playing, and an ended session
+ * stops the phone relay.
+ *
+ * Owns no UI — host activity calls [attach]/[detach] in onResume/onPause.
  */
-class CastSessionBridge(
-    private val context: Context,
-    private val resolveActiveStream: () -> Pair<String?, String?>
-) {
+class CastSessionBridge(private val context: Context) {
     private val tag = "Cast"
     private val castContext: CastContext? = runCatching {
         CastContext.getSharedInstance(context)
@@ -42,11 +73,19 @@ class CastSessionBridge(
     private val listener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             DebugLog.d(tag, "session started")
-            tryLoadCurrent(session)
+            val handler = onConnected
+            if (handler != null) {
+                handler()
+            } else {
+                Toast.makeText(
+                    context,
+                    "TV 연결됨 — 이제 ▶ 재생을 누르면 TV 로 갑니다",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             DebugLog.d(tag, "session resumed")
-            tryLoadCurrent(session)
         }
         override fun onSessionStarting(session: CastSession) {}
         override fun onSessionStartFailed(session: CastSession, error: Int) {
@@ -54,7 +93,9 @@ class CastSessionBridge(
             Toast.makeText(context, "Cast 연결 실패 (코드 $error)", Toast.LENGTH_SHORT).show()
         }
         override fun onSessionEnding(session: CastSession) {}
-        override fun onSessionEnded(session: CastSession, error: Int) {}
+        override fun onSessionEnded(session: CastSession, error: Int) {
+            CastRelayService.stop(context.applicationContext)
+        }
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumeFailed(session: CastSession, error: Int) {}
         override fun onSessionSuspended(session: CastSession, reason: Int) {}
@@ -70,29 +111,14 @@ class CastSessionBridge(
             ?.removeSessionManagerListener(listener, CastSession::class.java)
     }
 
-    private fun tryLoadCurrent(session: CastSession) {
-        val (url, title) = resolveActiveStream()
-        val host = url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-        val candidate = VideoStreamSniffer.current(host)
-        if (candidate == null) {
-            // Connecting is almost always the *first* thing the user does, before
-            // the page has played anything - so the sniffer is usually empty right
-            // here. Say what to do next instead of just reporting the emptiness.
-            Toast.makeText(
-                context,
-                "아직 캐스트할 영상을 못 찾았어요 — 영상을 잠깐 재생한 뒤 ⋮ 메뉴 → Chromecast로 재생",
-                Toast.LENGTH_LONG
-            ).show()
-            DebugLog.d(tag, "no candidate for host=$host")
-            return
-        }
-        loadOnRemote(context, session, candidate, title.orEmpty())
-    }
-
     companion object {
         private const val TAG = "Cast"
+        private const val SLOW_NOTICE_MS = 1200L
 
         private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        /** Installed by the browser screen; called when a session starts. */
+        @Volatile var onConnected: (() -> Unit)? = null
 
         // Every remote load gets a number. Each number is reported at most once
         // and only while it is still the latest load, so the load result and the
@@ -102,63 +128,121 @@ class CastSessionBridge(
         @Volatile private var reportedSeq = -1
         @Volatile private var watched: WeakReference<RemoteMediaClient>? = null
 
+        // Relay session of the latest load; null when it was sent directly.
+        @Volatile private var latestRelayToken: String? = null
+
+        /** Main thread only (Cast framework requirement). */
+        fun isConnected(context: Context): Boolean = connectedSession(context) != null
+
+        private fun connectedSession(context: Context): CastSession? = runCatching {
+            CastContext.getSharedInstance(context.applicationContext)
+                .sessionManager.currentCastSession
+        }.getOrNull()?.takeIf { it.isConnected }
+
         /**
-         * Push a stream to an already-connected receiver.
+         * Push a stream to an already-connected receiver, through the phone relay
+         * when it can be set up and by the original address otherwise.
          *
          * Without this there is no verb at all: the session listener only fires
          * when a session *starts*, so the one castable instant was the moment of
          * connecting - before any video had played, when the sniffer holds
          * nothing. Play the video afterwards and nothing ever re-triggers a load,
          * which is exactly how cast came to look permanently broken.
+         *
+         * Main thread only; [onResult] is called on the main thread.
          */
-        fun castNow(
-            context: Context,
-            candidate: StreamCandidate,
-            title: String
-        ): CastResult {
-            val session = runCatching {
-                CastContext.getSharedInstance(context).sessionManager.currentCastSession
-            }.getOrNull()
-            if (session == null || !session.isConnected) {
+        fun castNow(context: Context, source: CastSource, onResult: (CastOutcome) -> Unit) {
+            if (connectedSession(context) == null) {
                 DebugLog.d(TAG, "cast requested but no connected session")
-                return CastResult.NO_SESSION
+                onResult(CastOutcome(CastResult.NO_SESSION))
+                return
             }
-            return if (loadOnRemote(context, session, candidate, title)) {
-                CastResult.LOADED
-            } else {
-                CastResult.FAILED
+            val app = context.applicationContext
+            val request = CastRelay.Request(source.url, source.mime, source.headerSets)
+            // The probe is usually instant (a downloaded video answers from disk)
+            // but a slow CDN can take seconds, and a silent button gets tapped
+            // again. Say something only when it is actually slow.
+            val slowNotice = Runnable {
+                Toast.makeText(app, "TV로 보내는 중… (폰이 영상을 확인하고 있어요)", Toast.LENGTH_SHORT).show()
             }
+            mainHandler.postDelayed(slowNotice, SLOW_NOTICE_MS)
+            CastRelay.prepare(app, request) { prepared ->
+                mainHandler.removeCallbacks(slowNotice)
+                val session = connectedSession(app)
+                if (session == null) {
+                    CastRelayService.stop(app)
+                    onResult(CastOutcome(CastResult.NO_SESSION))
+                    return@prepare
+                }
+                val device = session.castDevice?.friendlyName
+                when (prepared) {
+                    is CastRelay.Prepared.Ready -> {
+                        if (loadOnRemote(app, session, source, prepared.relayUrl, prepared.token)) {
+                            CastRelayService.start(app, source.title)
+                            onResult(CastOutcome(CastResult.LOADED, viaRelay = true, device = device))
+                        } else {
+                            CastRelayService.stop(app)
+                            onResult(CastOutcome(CastResult.FAILED, device = device))
+                        }
+                    }
+                    is CastRelay.Prepared.Failed -> {
+                        DebugLog.w(TAG, "relay prepare failed [relay:${prepared.code}]")
+                        val ok = loadOnRemote(app, session, source, source.url, null)
+                        onResult(
+                            CastOutcome(
+                                if (ok) CastResult.LOADED else CastResult.FAILED,
+                                viaRelay = false,
+                                device = device,
+                                relayCode = prepared.code
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        /**
+         * The user stopped the relay: a load still pending must neither be retried
+         * with the original address nor reported. Main thread only.
+         */
+        fun abandonLoad() {
+            loadSeq++
+            latestRelayToken = null
         }
 
         private fun loadOnRemote(
             context: Context,
             session: CastSession,
-            candidate: StreamCandidate,
-            title: String
+            source: CastSource,
+            loadUrl: String,
+            relayToken: String?
         ): Boolean {
             val client = session.remoteMediaClient ?: run {
                 DebugLog.w(TAG, "session has no remoteMediaClient")
                 return false
             }
             val app = context.applicationContext
+            latestRelayToken = relayToken
             val seq = ++loadSeq
             watch(app, client)
+            // A direct load has no more use for the relay.
+            if (relayToken == null) CastRelayService.stop(app)
             val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
-                if (title.isNotBlank()) putString(MediaMetadata.KEY_TITLE, title)
+                if (source.title.isNotBlank()) putString(MediaMetadata.KEY_TITLE, source.title)
             }
-            val media = MediaInfo.Builder(candidate.url)
+            val media = MediaInfo.Builder(loadUrl)
                 .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-                .setContentType(candidate.mime)
+                .setContentType(source.mime)
                 .setMetadata(metadata)
                 .build()
             val request = MediaLoadRequestData.Builder()
                 .setMediaInfo(media)
                 .setAutoplay(true)
                 .build()
-            // The receiver fetches this URL itself, from its own IP, with none of
-            // our cookies, Referer or User-Agent. A token- or hotlink-protected
-            // CDN will answer it with 403 even though the address is correct -
-            // worth knowing when the TV shows an error but the phone plays fine.
+            // On a direct load the receiver fetches the URL itself, from its own
+            // IP, with none of our cookies, Referer or User-Agent. A token- or
+            // hotlink-protected CDN will answer it with 403 even though the
+            // address is correct - the relay exists for exactly that.
             client.load(request).setResultCallback { result ->
                 val status = result.status
                 when {
@@ -176,16 +260,35 @@ class CastSessionBridge(
                             "receiver rejected load #$seq status=${status.statusCode} " +
                                 "detailed=$detail ${status.statusMessage.orEmpty()}"
                         )
-                        report(
-                            app,
-                            seq,
-                            "TV 가 재생 요청을 거부했어요 [cast:load:${status.statusCode}:$detail] " +
-                                hintOf(detail)
-                        )
+                        if (relayToken != null && seq == loadSeq) {
+                            // Never worse than before the relay: fall back to the
+                            // original address.
+                            report(
+                                app,
+                                seq,
+                                "TV 가 폰 중계를 못 받았어요 [relay:load:${status.statusCode}:$detail " +
+                                    "${CastRelay.stats(relayToken)}] — 원본 주소로 다시 보냅니다"
+                            )
+                            connectedSession(app)?.let {
+                                loadOnRemote(app, it, source, source.url, null)
+                            }
+                        } else {
+                            report(
+                                app,
+                                seq,
+                                "TV 가 재생 요청을 거부했어요 [cast:load:${status.statusCode}:$detail] " +
+                                    hintOf(detail)
+                            )
+                        }
                     }
                 }
             }
-            DebugLog.d(TAG, "load #$seq ${candidate.mime} on remote: ${candidate.url}")
+            val target = if (relayToken != null) {
+                "via relay ${runCatching { Uri.parse(source.url).host }.getOrNull()}"
+            } else {
+                loadUrl
+            }
+            DebugLog.d(TAG, "load #$seq ${source.mime} on remote: $target")
             return true
         }
 
@@ -212,7 +315,11 @@ class CastSessionBridge(
                     // a quick second cast), which must not be pinned on the new
                     // load nor use up its one toast.
                     if (acceptedSeq != loadSeq) return
-                    report(app, loadSeq, "TV 에서 재생 실패 [cast:error:$code] " + hintOf(code))
+                    report(
+                        app,
+                        loadSeq,
+                        "TV 에서 재생 실패 [cast:error:$code]${relayNote()} " + hintOf(code)
+                    )
                 }
 
                 override fun onStatusUpdated() {
@@ -224,11 +331,15 @@ class CastSessionBridge(
                         status.idleReason == MediaStatus.IDLE_REASON_ERROR
                     ) {
                         DebugLog.w(TAG, "receiver went idle with an error #$loadSeq")
-                        report(app, loadSeq, "TV 에서 재생이 멈췄어요 [cast:idle:error]")
+                        report(app, loadSeq, "TV 에서 재생이 멈췄어요 [cast:idle:error]${relayNote()}")
                     }
                 }
             })
         }
+
+        // How far the TV got with the relay, appended to playback failure toasts.
+        private fun relayNote(): String =
+            latestRelayToken?.let { " [relay ${CastRelay.stats(it)}]" } ?: ""
 
         /**
          * Web Receiver detailed error codes, grouped by the stage that failed.

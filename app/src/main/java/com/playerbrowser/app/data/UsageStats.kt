@@ -77,6 +77,9 @@ enum class UsageFeature(val group: UsageGroup, val label: String) {
     MEDIA_DOWNLOAD_QUEUED(UsageGroup.MEDIA, "다운로드가 실제로 시작됨"),
     MEDIA_DOWNLOAD_WATCHED(UsageGroup.MEDIA, "다운로드 목록에서 재생"),
     MEDIA_CAST_SENT(UsageGroup.MEDIA, "Chromecast 전송 성공"),
+    MEDIA_CAST_RELAYED(UsageGroup.MEDIA, "Chromecast 폰 중계로 전송"),
+    MEDIA_PLAY_TO_CAST(UsageGroup.MEDIA, "재생이 연결된 TV 로 감 (Cast 연결 중)"),
+    MEDIA_DOWNLOAD_CAST(UsageGroup.MEDIA, "다운로드 목록에서 TV 로 재생"),
 
     AUTO_INLINE(UsageGroup.AUTO, "우리 플레이어 자동 교체"),
     AUTO_RESUME_WEB(UsageGroup.AUTO, "이어보기 — 사이트 플레이어 (저장 위치가 있던 페이지)"),

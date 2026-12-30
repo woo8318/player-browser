@@ -21,12 +21,7 @@ import com.playerbrowser.app.ui.RootNavigation
 // "The activity must be a subclass of FragmentActivity".
 class MainActivity : AppCompatActivity() {
     private val viewModel: BrowserViewModel by viewModels()
-    private val castBridge: CastSessionBridge by lazy {
-        CastSessionBridge(this) {
-            val s = viewModel.state.value
-            s.currentUrl to s.currentTitle
-        }
-    }
+    private val castBridge: CastSessionBridge by lazy { CastSessionBridge(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

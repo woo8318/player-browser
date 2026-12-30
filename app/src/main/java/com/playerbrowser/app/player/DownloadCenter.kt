@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.CookieManager
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -387,6 +388,17 @@ object DownloadCenter {
         return runCatching { peekPending(url)?.toMediaItem() }.getOrNull()
     }
 
+    /**
+     * Stream keys of the download (or still-pending request) for [url], empty when
+     * there is none. A pure read: unlike [mediaItemFor] it consumes nothing.
+     */
+    fun streamKeysFor(context: Context, url: String): List<StreamKey> {
+        val request = runCatching {
+            manager(context).downloadIndex.getDownload(url)?.request
+        }.getOrNull() ?: peekPending(url)
+        return request?.streamKeys ?: emptyList()
+    }
+
     @Synchronized
     private fun rememberPending(request: DownloadRequest) {
         // Bounded so a long session cannot accumulate requests the index never
@@ -527,7 +539,8 @@ object DownloadCenter {
             percent = if (d.percentDownloaded.isFinite()) d.percentDownloaded else 0f,
             bytesDownloaded = d.bytesDownloaded,
             contentLength = d.contentLength,
-            updatedAt = d.updateTimeMs
+            updatedAt = d.updateTimeMs,
+            mime = d.request.mimeType
         )
     }
 
@@ -549,5 +562,6 @@ data class DownloadEntry(
     val percent: Float,
     val bytesDownloaded: Long,
     val contentLength: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val mime: String?
 )

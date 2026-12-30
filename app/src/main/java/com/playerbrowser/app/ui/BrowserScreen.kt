@@ -76,6 +76,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
@@ -95,8 +96,11 @@ import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.framework.CastButtonFactory
 import com.playerbrowser.app.cast.CastResult
 import com.playerbrowser.app.cast.CastSessionBridge
+import com.playerbrowser.app.cast.CastSource
 import com.playerbrowser.app.cast.StreamCandidate
 import com.playerbrowser.app.cast.VideoStreamSniffer
+import com.playerbrowser.app.cast.castOutcomeMessage
+import com.playerbrowser.app.cast.relay.CastRelay
 import com.playerbrowser.app.data.ElementHideStore
 import com.playerbrowser.app.data.TabWebStateStore
 import com.playerbrowser.app.data.UsageFeature
@@ -405,12 +409,66 @@ fun BrowserScreen(
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
+    // Hand the stream to a connected Chromecast. The TV downloads through the
+    // phone (CastRelay), which adds the headers a protected CDN wants and serves
+    // whatever is already downloaded; only if that cannot be set up does the TV
+    // get the original address and fetch it with none of our cookies or headers.
+    val castCandidate: (StreamCandidate?) -> Unit = { candidate ->
+        if (candidate == null) {
+            reportNoStream("캐스트할 영상 스트림을 못 찾았어요 (영상을 잠깐 재생 후 다시 시도 · 설정→디버그 로그 확인)")
+        } else {
+            val ua = runCatching { activeWebState.webView.settings.userAgentString }.getOrNull()
+            // Same header order as the in-place player (v1.3.98): the pair the page
+            // actually sent, then the page address, then none. CastRelay tries them
+            // in order on 401/403/410 before the TV is involved.
+            val sets = buildList {
+                if (candidate.referer != null || candidate.origin != null) {
+                    add(CastRelay.HeaderSet(candidate.referer, candidate.origin, ua))
+                }
+                add(CastRelay.HeaderSet(state.currentUrl, null, ua))
+                add(CastRelay.HeaderSet(null, null, ua))
+            }.distinct()
+            requestNotificationPermission(context)
+            val app = context.applicationContext
+            val source = CastSource(candidate.url, candidate.mime, state.currentTitle, sets)
+            CastSessionBridge.castNow(context, source) { outcome ->
+                if (outcome.result == CastResult.LOADED) {
+                    UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
+                    if (outcome.viaRelay) UsageStats.hit(UsageFeature.MEDIA_CAST_RELAYED)
+                }
+                // The callback can outlive this screen - application context.
+                Toast.makeText(app, castOutcomeMessage(outcome, candidate.url), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // Connecting sends the stream already captured for this page, if any. That is
+    // the only automatic send: streams captured later are never pushed by themselves.
+    val onCastConnected by rememberUpdatedState<() -> Unit> {
+        val host = runCatching { Uri.parse(state.currentUrl).host }.getOrNull()
+        val candidate = VideoStreamSniffer.current(host)
+        if (candidate == null) {
+            Toast.makeText(context, "TV 연결됨 — 영상을 잠깐 재생한 뒤 ▶(플레이어로 재생)을 누르면 TV 로 갑니다", Toast.LENGTH_LONG).show()
+        } else {
+            castCandidate(candidate)
+        }
+    }
+    DisposableEffect(Unit) {
+        val handler: () -> Unit = { onCastConnected() }
+        CastSessionBridge.onConnected = handler
+        onDispose { if (CastSessionBridge.onConnected === handler) CastSessionBridge.onConnected = null }
+    }
+
     // Launch the built-in Media3 player with a specific stream, injecting the
     // active page's Referer/Cookie/UA so protected CDNs receive the same context
     // as the WebView. Toasts when there's nothing to play.
+    // Cast connected ⇒ play goes to the TV; disconnect to watch on the phone.
     val playCandidate: (StreamCandidate?) -> Unit = { candidate ->
         if (candidate == null) {
             reportNoStream("재생할 영상 스트림을 못 찾았어요 (영상을 잠깐 재생 후 다시 시도 · 설정→디버그 로그 확인)")
+        } else if (CastSessionBridge.isConnected(context)) {
+            UsageStats.hit(UsageFeature.MEDIA_PLAY_TO_CAST)
+            castCandidate(candidate)
         } else {
             val pageUrl = state.currentUrl
             val ua = runCatching { activeWebState.webView.settings.userAgentString }.getOrNull()
@@ -458,27 +516,6 @@ fun BrowserScreen(
                 // already queued) is no reason to refuse to play the stream.
                 if (watchNow) playCandidate(candidate)
             }
-        }
-    }
-
-    // Hand the stream to a connected Chromecast. Unlike the player and the
-    // downloader, we send an *address*, not the bytes: the receiver fetches it
-    // over its own connection with none of our cookies, Referer or UA. That is
-    // the structural gap against Opera, which mirrors the rendered tab instead
-    // and therefore never needs a URL at all.
-    val castCandidate: (StreamCandidate?) -> Unit = { candidate ->
-        if (candidate == null) {
-            reportNoStream("캐스트할 영상 스트림을 못 찾았어요 (영상을 잠깐 재생 후 다시 시도 · 설정→디버그 로그 확인)")
-        } else {
-            val result = CastSessionBridge.castNow(context, candidate, state.currentTitle)
-            if (result == CastResult.LOADED) UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
-            val message = when (result) {
-                CastResult.LOADED ->
-                    "Chromecast로 보냈어요 (${Uri.parse(candidate.url).host ?: "?"})"
-                CastResult.NO_SESSION -> "먼저 상단 Cast 버튼으로 기기를 연결해 주세요"
-                CastResult.FAILED -> "Chromecast 전송에 실패했어요 (설정→디버그 로그 확인)"
-            }
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1376,7 +1413,7 @@ private fun PlayerFab(onPlay: () -> Unit, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun CastButton() {
+internal fun CastButton() {
     // MediaRouteButton needs an AppCompat theme; rather than retrofit the
     // whole app, wrap just this view's context. Setup is wrapped in
     // runCatching so a missing-GMS device still renders the rest of the bar.
@@ -1397,7 +1434,7 @@ private fun CastButton() {
  * only decides whether its progress notification is visible. Asking here rather
  * than at launch keeps the prompt tied to the feature that needs it.
  */
-private fun requestNotificationPermission(context: Context) {
+internal fun requestNotificationPermission(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val granted = ContextCompat.checkSelfPermission(
         context, android.Manifest.permission.POST_NOTIFICATIONS

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.111.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.112.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -24,7 +24,11 @@ app/src/main/
   java/com/playerbrowser/app/
     MainActivity.kt               # 단일 액티비티(AppCompatActivity 필수) + Compose, CastSessionBridge attach/detach, onStart 에서 DownloadCenter.resumeInterrupted
     PlayerBrowserApp.kt           # Application — CrashRecorder.install 최우선 / ChallengeDetector.attach / EnvSpoofSwitch.attach / 스위치 옵저버 / Cast init
-    cast/CastSessionBridge.kt     # 세션 lifecycle + castNow(연결된 리시버로 지금 보내기) + 원격 로드/재생 실패 코드 토스트 `[cast:…]`
+    cast/CastSessionBridge.kt     # 세션 lifecycle + castNow(폰 중계 준비 → 로드, 실패 시 원본 주소 직접 전송) + `onConnected` 훅 + 원격 로드/재생 실패 코드 토스트 `[cast:…]`/`[relay:…]`
+    cast/relay/                   # 폰 중계 (v1.3.112) — TV 가 폰에서 받아간다
+      RelayHttp.kt / HlsRelayRewriter.kt / RelayServer.kt # **순수 JVM**: 요청·Range·응답 헤더(CORS), 재생목록 주소 치환 + 변형 필터, 서명된 주소만 받는 LAN 서버(세션 4개)
+      CastRelay.kt                # LAN IPv4 찾기 + 헤더 사다리 사전 확인 + 읽기 전용 다운로드 캐시를 먼저 읽는 업스트림 + `prepare`/`stop`/`stats`
+      CastRelayService.kt         # 중계 중 포그라운드 서비스(mediaPlayback): 웨이크락/Wi-Fi 락, 알림 "중계 중지", 자체 세션 리스너 + 60초 감시
     cast/VideoStreamSniffer.kt    # 스트림 후보 (호스트별 최대 12): detectMime(URL) / observeResponseMime(Content-Type + Referer·Origin 캡처) / observeContent(본문 판별) / matching·current·all / dumpMisses(진단)
     data/                         # Room(Bookmark/History) + SharedPreferences 영속화: TabPersistence(탭·그룹 JSON), TabWebStateStore(탭별 saveState Bundle → filesDir/tabstate), WatchProgressStore(이어보기), ElementHideStore(요소 숨기기 규칙, validSelector), UsageStats(기능 사용 기록 — UsageFeature 목록 + 횟수·마지막 사용일)
     network/
@@ -79,6 +83,7 @@ app/src/main/
 
 - **테스트 인프라 없음.** 컴파일은 CI, 동작은 사용자가 실기기(S24)에서 확인. 로그는 대부분 받을 수 없다 — 그래서 실패 지점마다 **대괄호 코드 토스트**(`[tiny]`/`[error:… http=403]`/`[cast:load:…]`)를 띄우고 사용자가 코드만 알려주는 방식으로 진단한다. 새 실패 분기를 만들면 코드를 붙일 것.
 - JS 자산은 `node --check` + 필요 시 jsdom. `VisitedLinkKeys` 는 JVM 에서 컴파일해 JS 와 대조 가능.
+- 폰 중계의 순수 JVM 세 파일은 `debug-tools/relay-harness/run.sh <kotlinc lib 경로>` 로 로컬 검증한다(kotlinc 1.9.24 로 컴파일 → 루프백에서 가짜 업스트림으로 실제 HTTP 요청, 마지막 줄 `N checks, 0 failed`). 그 세 파일을 고치면 반드시 다시 돌릴 것.
 - 충돌: 설정 → 디버그 로그 상단 "충돌 기록" (`filesDir/crashes/`).
 
 ## 핵심 규칙 (“잡지 말 것”)
@@ -147,10 +152,23 @@ app/src/main/
 - 자동 모드의 교체 **시도** 실패는 토스트 없음(모든 영상 페이지에 뜬다); 이미 뜬 오버레이가 사라지는 건 자동이어도 코드 토스트.
 
 ### Chromecast
-- 주소를 넘기는 방식뿐(탭 미러링 불가). 스니퍼가 못 잡는 사이트·리시버가 403 받는 CDN 은 구조적 한계 — 헤더를 실으려면 커스텀 리시버 앱이 필요(범위 밖).
-- **스트림이 잡히는 즉시 자동으로 보내지 말 것** — 사용자가 ⋮/롱프레스 메뉴로 `castNow`.
+- **보내는 방식은 둘: 폰 중계(기본, v1.3.112) → 안 되면 원본 주소 직접 전송(폴백).** 탭 미러링은 불가. 폰 중계 = `cast/relay` 의 LAN HTTP 서버가 TV 요청을 받아 **다운로드 캐시(읽기 전용) → 없는 부분만 Referer/Origin/UA + 라이브 Cookie 를 붙여 업스트림**. 직접 전송은 TV 가 자기 회선으로 받아가 헤더가 하나도 안 실린다. **폴백을 지우지 말 것** — "지금보다 나빠지지 않는다" 의 근거다.
+- **Cast 가 연결돼 있으면 "재생" 은 TV 로**(`playCandidate` 의 `isConnected` 분기 = ▶ FAB·⋮ 플레이어로 재생·롱프레스 재생·받으면서 바로 보기, 그리고 다운로드 목록 ▶). 폰에서 보려면 연결을 끊는다. `VideoPlayerActivity.start` 를 직접 부르는 곳(인라인 오버레이의 전체화면)은 폰 그대로.
+- **스트림이 잡히는 즉시 자동으로 보내지 말 것.** 자동 전송은 "연결하는 순간 이미 잡혀 있던 스트림" 하나뿐(`CastSessionBridge.onConnected` — 브라우저 화면이 composition 에 있는 동안만 설치, 다른 화면에서 연결하면 안내 토스트만). `onSessionResumed` 에서는 아무것도 로드하지 않는다(재개된 세션에 다시 보내면 보고 있던 영상을 덮는다).
 - 로드 결과는 번호(`loadSeq`)로 추적, 로드당 토스트 1회, `REPLACED` 는 로그만.
 - 리시버가 로드를 받아들이기(`acceptedSeq`) 전의 `onMediaError`·IDLE/ERROR 는 토스트하지 말 것 — 이전 미디어 몫일 수 있고(빠른 두 번째 전송의 `LOAD_INTERRUPTED 904`), 새 로드 탓으로 돌리면 그 로드의 진짜 실패 토스트까지 막힌다. 수락 전 실패는 결과 콜백의 `[cast:load:<status>:<detailed>]` 가 보고한다.
+- **중계 코드 읽는 법:** 준비 실패 `[relay:noip]`(Wi-Fi/이더넷 IPv4 없음) / `[relay:bind]` / `[relay:src:<http>]`·`[relay:src:io]`(폰도 그 주소를 못 받음) → 직접 전송. TV 가 중계 로드를 거부 `[relay:load:<status>:<detailed> req=N err=C]` → 직접 전송(`seq == loadSeq` 일 때만, 직접 로드는 다시 폴백하지 않는다). `req=0` = TV 가 폰에 접속조차 못 함(공유기의 기기 간 격리 등), `err=403` = 폰이 업스트림에서 거부당함, `err=-1` I/O / `-2` 재생목록 4MiB 초과 / `-3` 길이 모르는 중간 범위. 수락 **뒤** 실패는 폴백 없이 `[cast:error:…] [relay req=N err=C]`.
+- **중계 서버 — 잡지 말 것:**
+  - 중계 주소는 **서명된 것만** 받는다(`/r/<token>/<b64url(url)>.<b64url(HMAC-SHA256(secret, "<token>\n<url>") 앞 16바이트)>/<name>`). 서명·토큰 확인을 빼면 같은 Wi-Fi 의 누구나 폰을 쿠키 달린 오픈 프록시로 쓴다. 와일드카드가 아니라 **Wi-Fi 주소에만** 바인드.
+  - 재생목록의 상대 주소 해석은 Media3 **`UriUtil.resolve`**, 기준 주소는 리다이렉트 뒤 주소(`DataSource.getUri()`) — 다운로드 캐시 키가 그 문자열이라 `java.net.URI` 등으로 바꾸면 받아 둔 조각이 캐시에 안 맞는다.
+  - 업스트림은 `DownloadCenter.playbackDataSourceFactory`(읽기 전용) — 캐시에 쓰는 데이터 소스 금지(축출기가 없다).
+  - **변형 필터 순번은 Media3 `HlsPlaylistParser` 와 같아야 한다:** `#EXT-X-STREAM-INF` 와 `#EXT-X-I-FRAME-STREAM-INF` 가 **한 목록**(파일 순서, URL 중복 제거), 오디오는 `URI` 가 있는 `TYPE=AUDIO` 만. 어긋나면 TV 가 받아 두지 않은 화질을 고른다(받아 둔 파일이 안 쓰인다). 남는 일반 변형이 0이면 필터 무효. 필터는 세션의 입구 주소에만.
+  - 로그·토스트·알림에 **전체 URL 금지**(쿼리에 토큰) — 호스트만. 조각 요청마다 로그·`UsageStats.hit` 금지.
+  - `RelayHttp`/`HlsRelayRewriter`/`RelayServer` 는 **순수 JVM 유지**(android/androidx/프로젝트 import 금지) — 그래야 `debug-tools/relay-harness` 로 로컬 검증이 된다.
+  - 재생목록은 `position == 0` 이면 Range 가 있어도 전체를 200 으로(닫힌 Range 면 업스트림을 `(0, -1)` 로 다시 연다 — 치환에 전체 본문이 필요하다). 내용 스니핑(`sniffContentType`)은 `position == 0` 에서만, 못 알아본 HLS 조각은 `video/mp2t`(암호화 조각은 내용으로 못 가린다).
+- `CastRelay.prepare`: 서버는 사전 확인(헤더 사다리) **뒤에** `serverLock` 안에서 잡는다 — 사전 확인 중 다른 전송의 `stop()` 이 오면 죽은 서버(포트 0)에 세션을 연다. 헤더 사다리는 **401/403/410 에서만** 다음 세트로(브라우저: 캡처한 Referer/Origin 짝 → 페이지 주소 → 없음, 다운로드 목록: 받을 때의 Referer → 없음).
+- `CastRelayService`: `onStartCommand` 는 어떤 액션이든 `startForeground` 먼저. `stop()` 이 `startForegroundService` 와 `startForeground` 사이에 오면 `stopRequested` 로 미룬다(그 사이의 `stopService` 는 앱을 죽인다). "중계 중지" 는 **`CastSessionBridge.abandonLoad()` 를 먼저** — 안 하면 취소된 로드의 실패 콜백이 원본 주소로 다시 보낸다. 세션 종료 감지는 서비스 자신의 리스너가 맡는다(bridge 리스너는 `onPause` 에서 해제된다).
+- 한계: 스니퍼가 못 잡는 사이트·`blob:`/DRM 은 그대로 불가. 중계는 SNI 우회·프라이빗 DNS 를 타지 않는다(다운로더와 같은 `DefaultHttpDataSource`). TV 는 처음부터 재생(이어보기 위치 미전달). `MediaInfo.setHlsVideoSegmentFormat` 류 힌트는 넣지 않았다 — `[cast:error:1xx/4xx/5xx]` 가 보고되면 다음 판. 수락 뒤 실패의 자동 폴백도 없다.
 
 ### 풀스크린 (`GestureCapturingFrame`)
 - raw 터치는 **사이트로 포워드**(`super.dispatchTouchEvent`) — 앱은 사이트가 안 주는 제스처만 얹는다(세로 밝기/볼륨, 2손가락 전환, 1손가락 스와이프 ±10초, 핀치 줌). 엔게이지 순간 자식에 `ACTION_CANCEL`. (v1.3.39~41 의 "raw 터치 완전 소비" 는 iframe 플레이어에서 터치가 먹통이 되어 폐기됨 — 되살리지 말 것.)

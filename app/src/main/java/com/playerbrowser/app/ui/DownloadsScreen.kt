@@ -1,5 +1,6 @@
 package com.playerbrowser.app.ui
 
+import android.content.Context
 import android.webkit.CookieManager
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
@@ -37,10 +39,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import com.playerbrowser.app.cast.CastResult
+import com.playerbrowser.app.cast.CastSessionBridge
+import com.playerbrowser.app.cast.CastSource
+import com.playerbrowser.app.cast.castOutcomeMessage
+import com.playerbrowser.app.cast.relay.CastRelay
 import com.playerbrowser.app.data.UsageFeature
 import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.player.DownloadCenter
@@ -63,10 +71,13 @@ fun DownloadsScreen(onBack: () -> Unit) {
     var entries by remember { mutableStateOf(emptyList<DownloadEntry>()) }
     var usedBytes by remember { mutableStateOf(0L) }
 
+    var castConnected by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         while (true) {
             entries = DownloadCenter.downloads(context)
             usedBytes = DownloadCenter.usedBytes(context)
+            castConnected = CastSessionBridge.isConnected(context)
             delay(1000)
         }
     }
@@ -90,7 +101,8 @@ fun DownloadsScreen(onBack: () -> Unit) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "back")
                     }
-                }
+                },
+                actions = { CastButton() }
             )
         }
     ) { padding ->
@@ -111,24 +123,30 @@ fun DownloadsScreen(onBack: () -> Unit) {
             items(entries, key = { it.id }) { entry ->
                 DownloadRow(
                     entry = entry,
+                    castConnected = castConnected,
                     onPlay = {
-                        UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_WATCHED)
-                        // Whatever isn't on disk yet still streams, and these CDNs
-                        // check Referer / UA - so replay the headers this download
-                        // was queued with rather than firing a bare request.
-                        val cookie = runCatching {
-                            CookieManager.getInstance().getCookie(entry.url)
-                        }.getOrNull()
-                        val headers = DownloadCenter.rememberedHeaders(context, entry.url)
-                        VideoPlayerActivity.start(
-                            context,
-                            entry.url,
-                            entry.pageUrl.ifBlank { headers["Referer"] },
-                            cookie,
-                            headers["User-Agent"],
-                            DownloadCenter.mimeTypeFor(null, entry.url),
-                            entry.title
-                        )
+                        // Asked again at tap time: the polled flag can be a second old.
+                        if (CastSessionBridge.isConnected(context)) {
+                            castDownload(context, entry)
+                        } else {
+                            UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_WATCHED)
+                            // Whatever isn't on disk yet still streams, and these CDNs
+                            // check Referer / UA - so replay the headers this download
+                            // was queued with rather than firing a bare request.
+                            val cookie = runCatching {
+                                CookieManager.getInstance().getCookie(entry.url)
+                            }.getOrNull()
+                            val headers = DownloadCenter.rememberedHeaders(context, entry.url)
+                            VideoPlayerActivity.start(
+                                context,
+                                entry.url,
+                                entry.pageUrl.ifBlank { headers["Referer"] },
+                                cookie,
+                                headers["User-Agent"],
+                                DownloadCenter.mimeTypeFor(null, entry.url),
+                                entry.title
+                            )
+                        }
                     },
                     onTogglePause = {
                         DownloadCenter.setPaused(context, entry.id, entry.status != DownloadStatus.PAUSED)
@@ -145,9 +163,33 @@ fun DownloadsScreen(onBack: () -> Unit) {
     }
 }
 
+/** Play a downloaded (or downloading) video on the connected TV, via the phone relay. */
+@UnstableApi
+private fun castDownload(context: Context, entry: DownloadEntry) {
+    UsageStats.hit(UsageFeature.MEDIA_DOWNLOAD_CAST)
+    requestNotificationPermission(context)
+    val headers = DownloadCenter.rememberedHeaders(context, entry.url)
+    val referer = entry.pageUrl.ifBlank { headers["Referer"] }
+    val ua = headers["User-Agent"]
+    val sets = listOf(
+        CastRelay.HeaderSet(referer, null, ua),
+        CastRelay.HeaderSet(null, null, ua)
+    ).distinct()
+    val mime = entry.mime ?: DownloadCenter.mimeTypeFor(null, entry.url) ?: "video/mp4"
+    val app = context.applicationContext
+    CastSessionBridge.castNow(context, CastSource(entry.url, mime, entry.title, sets)) { outcome ->
+        if (outcome.result == CastResult.LOADED) {
+            UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
+            if (outcome.viaRelay) UsageStats.hit(UsageFeature.MEDIA_CAST_RELAYED)
+        }
+        Toast.makeText(app, castOutcomeMessage(outcome, entry.url), Toast.LENGTH_LONG).show()
+    }
+}
+
 @Composable
 private fun DownloadRow(
     entry: DownloadEntry,
+    castConnected: Boolean,
     onPlay: () -> Unit,
     onTogglePause: () -> Unit,
     onRetry: () -> Unit,
@@ -191,14 +233,14 @@ private fun DownloadRow(
             // circle always means "watch now", the other button drives the download.
             when (entry.status) {
                 DownloadStatus.COMPLETED -> IconButton(onClick = onPlay) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "재생")
+                    PlayIcon(castConnected, Icons.Filled.PlayArrow, "재생")
                 }
                 DownloadStatus.FAILED -> IconButton(onClick = onRetry) {
                     Icon(Icons.Filled.Refresh, contentDescription = "다시 시도")
                 }
                 DownloadStatus.PAUSED -> {
                     IconButton(onClick = onPlay) {
-                        Icon(Icons.Filled.PlayCircle, contentDescription = "지금 보기")
+                        PlayIcon(castConnected, Icons.Filled.PlayCircle, "지금 보기")
                     }
                     IconButton(onClick = onTogglePause) {
                         Icon(Icons.Filled.Download, contentDescription = "이어받기")
@@ -206,7 +248,7 @@ private fun DownloadRow(
                 }
                 DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> {
                     IconButton(onClick = onPlay) {
-                        Icon(Icons.Filled.PlayCircle, contentDescription = "지금 보기")
+                        PlayIcon(castConnected, Icons.Filled.PlayCircle, "지금 보기")
                     }
                     IconButton(onClick = onTogglePause) {
                         Icon(Icons.Filled.Pause, contentDescription = "일시정지")
@@ -219,6 +261,15 @@ private fun DownloadRow(
             }
         }
     }
+}
+
+/** The play button's icon; a Cast icon while a TV is connected, so the target shows. */
+@Composable
+private fun PlayIcon(castConnected: Boolean, phoneIcon: ImageVector, phoneLabel: String) {
+    Icon(
+        if (castConnected) Icons.Filled.Cast else phoneIcon,
+        contentDescription = if (castConnected) "TV로 보기" else phoneLabel
+    )
 }
 
 /** Anything with bytes on disk - or bytes coming - can be played right now. */

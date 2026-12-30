@@ -19,9 +19,14 @@ import kotlin.math.hypot
  * The default stays the uncropped fit (v1.3.94) — zoom is something the user
  * does and can always undo; it never goes below 1x, and the translation is
  * clamped so the picture always covers the frame (no gap opens at an edge).
+ *
+ * [viewport] is the area the picture is shown in, when that is larger than the
+ * [target] itself (the native player's letterboxed picture, centered in the
+ * screen). An axis on which the zoomed picture still fits stays centered.
  */
 internal class FullscreenZoom(
     private val slopPx: Float,
+    private val viewport: (() -> View?)? = null,
     private val target: () -> View?
 ) {
     var scale = 1f
@@ -162,11 +167,16 @@ internal class FullscreenZoom(
     }
 
     // ±(s - 1)·size/2 is exactly how far the scaled picture overhangs each
-    // side, so staying inside it never opens a gap at an edge.
+    // side, so staying inside it never opens a gap at an edge. The bars around
+    // a letterboxed target come off that first: panning by the full overhang
+    // would crop one side while a bar is still showing on the other.
     private fun apply() {
         val v = target() ?: return
-        val maxTx = (scale - 1f) * v.width / 2f
-        val maxTy = (scale - 1f) * v.height / 2f
+        val port = viewport?.invoke() ?: v
+        val barX = (port.width - v.width) / 2f
+        val barY = (port.height - v.height) / 2f
+        val maxTx = ((scale - 1f) * v.width / 2f - barX).coerceAtLeast(0f)
+        val maxTy = ((scale - 1f) * v.height / 2f - barY).coerceAtLeast(0f)
         tx = tx.coerceIn(-maxTx, maxTx)
         ty = ty.coerceIn(-maxTy, maxTy)
         v.scaleX = scale

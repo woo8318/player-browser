@@ -12,6 +12,7 @@ enum class UsageGroup(val label: String) {
     VIDEO("영상 길게 누르기"),
     TABS("탭 스위처"),
     FULLSCREEN("풀스크린 제스처"),
+    PLAYER("내장 플레이어 제스처"),
     MEDIA("플레이어·다운로드·캐스트"),
     AUTO("자동으로 도는 기능")
 }
@@ -72,6 +73,13 @@ enum class UsageFeature(val group: UsageGroup, val label: String) {
     FS_SEEK(UsageGroup.FULLSCREEN, "옆으로 밀어 ±10초"),
     FS_SWITCH(UsageGroup.FULLSCREEN, "두 손가락으로 영상 전환"),
     FS_ZOOM(UsageGroup.FULLSCREEN, "핀치 줌"),
+
+    PLAYER_TAP_SEEK(UsageGroup.PLAYER, "두 번 탭 ±10초"),
+    PLAYER_TAP_PAUSE(UsageGroup.PLAYER, "가운데 두 번 탭 재생/정지"),
+    PLAYER_SWIPE_SEEK(UsageGroup.PLAYER, "옆으로 밀어 ±10초"),
+    PLAYER_VOLUME(UsageGroup.PLAYER, "세로로 끌어 볼륨"),
+    PLAYER_BRIGHTNESS(UsageGroup.PLAYER, "세로로 끌어 밝기"),
+    PLAYER_ZOOM(UsageGroup.PLAYER, "핀치 줌"),
 
     MEDIA_PLAYER_OPENED(UsageGroup.MEDIA, "내장 플레이어 실행 (모든 경로 합계)"),
     MEDIA_DOWNLOAD_QUEUED(UsageGroup.MEDIA, "다운로드가 실제로 시작됨"),

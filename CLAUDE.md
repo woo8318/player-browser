@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기, 이름 변경, 실패 코드) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로, TV 이어보기) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.115.
+Player Browser — Android WebView 기반 브라우저. URL 탐색 + 동영상 제스처 + 내장 Media3 플레이어(스트림 추출 → 네이티브 재생, 인라인 교체, 플로팅 재생 버튼, 영상 롱프레스 메뉴) + 영상 오프라인 다운로드(HLS, 받으면서 보기, 이름 변경, 실패 코드) + 이어보기 + 즐겨찾기/방문기록 + 도메인 숫자 무관 방문 링크 표시 + 웹툰 이미지 번호순 정렬 + 요소 숨기기(사이트별 영속) + 멀티탭(썸네일 갤러리/그룹/드래그/스와이프 전환/탭별 히스토리/복제) + 광고 차단 + 쿠키 배너 자동 거부 + SNI 우회 + 프라이빗 DNS(DoH) + URL 숫자 복구 + 링크 롱프레스 메뉴 + 캡차 흐름 보호 + Chromecast(폰 중계 — 다운로드본도 TV 로, TV 이어보기) + 자체 업데이트 + 크래시 로깅 + 기능 사용 기록. 현재 버전: v1.3.116.
 
 **이 문서는 규칙과 구조만 담는다.** 판별 조사 서사(어떤 로그로 어떤 가설을 세웠는지)는 `docs/HISTORY.md` 에 있다 — 같은 증상이 재발하거나 예전 판단을 뒤집을 때만 그 항목을 찾아 읽는다.
 
@@ -47,14 +47,16 @@ app/src/main/
       BrowserScreen.kt            # 상단(주소+즐겨찾기+Cast+⋮) + WebView 호스트 + 하단 바 + 후보 해석 람다(playCandidate/downloadCandidate/castCandidate/reportNoStream) + 인라인 오버레이 배치
       BrowserWebView.kt           # buildBrowserWebView / WebViewClient(intercept 체인, onPageFinished 주입) / WebChromeClient(풀스크린, onPermissionRequest=DRM만, 위치 즉시 거부, 팝언더 드롭) / GestureCapturingFrame / 링크 롱프레스 메뉴
       InlinePlayerController.kt / InlinePlayerOverlay.kt # 인라인 교체 상태 머신 + Media3 오버레이 (rect 람다, TextureView)
-      FullscreenZoom.kt / FullscreenGestureHud.kt # 풀스크린 핀치 줌(View 변환) / 네이티브 HUD
+      FullscreenZoom.kt / FullscreenGestureHud.kt # 핀치 줌(View 변환) / 네이티브 HUD — WebView 풀스크린과 내장 플레이어가 같이 쓴다
+      SystemEdgeGuard.kt          # "시스템 가장자리에서 시작한 터치인가" — 풀스크린 프레임과 내장 플레이어의 공용 판정
       BrowserViewModel.kt         # 탭·그룹·부모-자식·현재 URL/제목·즐겨찾기·업데이트 상태
       TabSwitcher.kt / TabDragAndDrop.kt / TabSwipeGesture.kt / TabThumbnailStore.kt
       BareWebViewActivity.kt      # 순정 WebView 진단 창 (설정 3개만, 훅·주입·브리지 없음)
       ElementHideUi.kt / DownloadsScreen.kt / SettingsScreen.kt / DebugLogScreen.kt / UsageStatsScreen.kt(설정 → 기능 사용 기록) / BookmarksScreen.kt / HistoryScreen.kt / UpdateDialog.kt / ErrorPage.kt
     update/                       # GitHub Releases 조회(403/429 시 API 없는 폴백) + PackageInstaller 세션 설치 + UpdateInstallReceiver
     player/
-      VideoPlayerActivity.kt      # Media3 전용 플레이어: Referer/Cookie/UA 주입, 제스처, 이어보기, 다운로드 캐시 읽기, onPlayerError 로깅 + 재시도 사다리 attempt 0~2
+      VideoPlayerActivity.kt      # Media3 전용 플레이어: Referer/Cookie/UA 주입, 이어보기, 다운로드 캐시 읽기, onPlayerError 로깅 + 재시도 사다리 attempt 0~2
+      PlayerGestureView.kt        # 내장 플레이어의 터치 전담(v1.3.116): 탭=컨트롤 토글, 더블탭 ±10초/재생·정지, 옆으로 밀어 ±10초, 세로 밝기/볼륨, 핀치 줌 — PlayerView 의 overlay 프레임(컨트롤러 아래)에 들어간다
       DownloadCenter.kt / VideoDownloadService.kt # DownloadManager + SimpleCache(NoOpCacheEvictor), HLS 는 DownloadHelper, 다운로드별 다운로더(`OwnHeaderDownloaderFactory` — 자기 페이지 헤더 재부착), 실패 리스너, 포그라운드 서비스(받는 동안 웨이크락/Wi-Fi 락), 사용자가 준 이름(prefs `titles`)
       DownloadEntry.kt            # 목록용 스냅샷(`DownloadEntry`/`DownloadStatus`) — Media3 타입 없음
       DownloadFailure.kt          # 다운로드 실패 예외 분류(`[dl:<코드> <진행>% <분>m]`) + 기록(prefs `video_download_failures`) — Media3 는 실패 예외를 한 번 넘기고 버린다
@@ -147,6 +149,16 @@ app/src/main/
 - **다운로드 인내·락 (v1.3.115):** `MIN_RETRY_COUNT = 30` — Media3 기본 5 는 **새 바이트 없이 연속 6번 실패(기다림 0~4초, 합쳐 약 10초)** 면 포기라, 신호가 잠깐 약해지거나 망이 바뀌는 순간을 못 넘긴다. 30 은 즉시 실패 기준 2분 남짓(요청이 타임아웃까지 가면 10분쯤) — 그동안 목록에는 "받는 중" 으로 보이고 동시 슬롯 2개 중 하나를 쓴다(주소가 죽은 영상도 마찬가지). 받는 동안 `VideoDownloadService` 가 웨이크락(10분 타임아웃, 1초 알림 틱에서 60초마다 재무장)과 Wi-Fi 락을 잡고, 받는 것이 없어지면(틱·`onIdle`·`onDestroy`) 놓는다 — 포그라운드 서비스는 프로세스만 살릴 뿐 CPU 는 재운다. 실효가 있는 쪽은 웨이크락이다: Wi-Fi 락(`WIFI_MODE_FULL_HIGH_PERF`)은 API 34 부터 `LOW_LATENCY` 로 대체되어 **화면이 켜져 있고 앱이 앞에 있을 때만** 동작한다(공식 문서) — "화면이 꺼져도 Wi-Fi 유지" 라고 믿지 말 것. 타임아웃 없는 `acquire()` 로 바꾸지 말 것. `onIdle` 해제를 빼지 말 것(네트워크 대기 중에는 틱이 멈춰 Wi-Fi 락이 대기 내내 잡힌다).
 - **다운로드 실패 — 미확정:** 사용자 기기에서 "받다가 실패" 한 원인은 v1.3.115 시점에 **확인되지 않았다.** 위 보강(인내·락·다운로드별 헤더)은 코드에서 찾은 약점이지 확인된 원인이 아니다 — 다음 보고의 `[dl:…]` 코드가 가른다. `http:403`/`410` 이 반복되면 다음 판은 "주소 갱신 후 이어받기" 다: HLS 는 재생목록이 다운로드 캐시에 남아 **조각 주소가 처음 받은 때 것으로 고정**되고(토큰이 만료되면 ↻ 가 영영 실패), 단일 파일은 새 주소의 캐시 키가 달라 처음부터 다시 받게 된다.
 - `DefaultLoadControl` min 30s / max 120s — `minBufferMs >= bufferForPlaybackAfterRebufferMs`, `maxBufferMs >= minBufferMs` 어기면 빌더가 던진다.
+- **내장 플레이어 제스처 (`PlayerGestureView`, v1.3.116):** 제스처 세트는 WebView 풀스크린과 같다(탭 토글, 더블탭 ±10초·가운데 재생/정지, 옆으로 밀어 ±10초 한 스텝, 세로 밝기/볼륨, 핀치 줌) — 영상 전환만 없다. 피드백은 같은 `FullscreenGestureHud`. **잡지 말 것:**
+  - 터치 레이어는 `playerView.overlayFrameLayout` 에 둔다 — Media3 가 그 프레임을 **컨트롤러 아래**에 깔기 때문에 z-order 가 곧 히트 테스트다(버튼·스크러버에 떨어진 터치는 컨트롤러가 먹고, 나머지만 온다). 루트에서 `dispatchTouchEvent` 로 전부 가로채는 방식으로 바꾸면 스크러버 드래그와 옆 밀기를 직접 갈라야 한다.
+  - **컨트롤러는 빈 곳 터치를 먹지 않는다**(배경은 클릭 불가 View, `PlayerControlView` 에 `onTouchEvent` 없음 — Media3 1.4.1 소스로 확인). 컨트롤이 떠 있을 때의 빈 곳 탭도 우리 뷰로 온다 → 탭은 `isControllerFullyVisible` 로 **보이기/숨기기 둘 다** 해야 한다. `showController()` 만 부르면 두 번째 탭이 타임아웃만 다시 건다(v1.3.115 까지의 버그 — "다시 터치해도 컨트롤이 안 사라진다").
+  - `playerView.isMotionEventSplittingEnabled = false` 를 빼지 말 것 — 빼면 컨트롤이 떠 있을 때 두 번째 손가락이 버튼 위에 떨어지면 그 버튼의 별도 터치로 쪼개져, 핀치가 ⏯ 를 누른다.
+  - 드래그·두 번째 손가락이 제스처를 가져가면 `cancelTaps` 로 `GestureDetector` 에 CANCEL 을 한 번 보내고 그 제스처 동안 더 먹이지 않는다(안 하면 드래그 끝의 UP 이 탭·롱프레스로도 보고된다). 더블탭·스와이프 스텝이 난 제스처는 `spent` 로 나머지 움직임을 버린다.
+  - 줌 대상은 SurfaceView 가 아니라 **그 부모(Media3 의 aspect-ratio 프레임)** — SurfaceView 만 키우면 프레임 경계에서 잘려 검은 띠로 못 넓어진다. `FullscreenZoom` 의 초점 좌표는 대상의 부모(PlayerView) 좌표계다(`feedZoom` 의 오프셋). 그 프레임은 화면보다 작으므로(레터박스) `FullscreenZoom` 에 **`viewport = { playerView }` 를 넘긴다** — 빼면 이동 한계가 "대상 = 화면" 을 전제해, 확대했을 때 한쪽은 잘리고 반대쪽엔 검은 띠가 남는다. WebView 풀스크린은 `viewport` 를 안 넘긴다(대상이 화면 전체라 띠가 0, 계산이 종전과 같다).
+  - **확대는 한 손가락 제스처를 빼앗지 않는다** — 확대 중에도 한 손가락은 옆 밀기·밝기·볼륨·더블탭 ±10초 그대로, 화면 이동은 두 손가락(MX Player 방식). WebView 풀스크린(확대 중 한 손가락 = 팬, 더블탭 = 원래 크기)과 **의도적으로 다르다**: 여기서는 화면을 채워 놓고 영화 한 편을 통째로 보므로, 그 규칙을 옮기면 "확대하면 제스처가 죽는다" 가 된다. 리셋은 핀치로 줄이기(`settle`). 한 손가락 팬을 되살리지 말 것.
+  - `GestureDetector` 의 롱프레스는 꺼 둔다(`setIsLongpressEnabled(false)`) — 켜면 조금 길게 누른 탭이 `onSingleTapConfirmed` 없이 버려져 "다시 눌러도 컨트롤이 안 사라진다" 가 다른 경로로 되살아난다.
+  - 스크러버는 타입(`DefaultTimeBar`)으로 찾는다 — Media3 의 리소스 id 는 자기 `R` 클래스에 있어 로컬 타입 검사에서 풀리지 않는다.
+  - **미확정:** 사용자는 v1.3.115 에서 "더블탭 ±10초만 되고 다른 제스처는 안 된다" 고 했다. 옆으로 밀기·핀치 줌은 없던 기능이라 설명되지만, 세로 밝기/볼륨은 옛 코드로도 동작했어야 하는데 죽을 이유를 코드에서 찾지 못했다 — v1.3.116 에서도 세로 드래그에 HUD 가 안 뜬다고 하면 터치가 우리 뷰에 MOVE 로 오지 않는 것이다(그때는 터치 레이어를 루트로 올리는 쪽을 볼 것).
 
 ### 인라인 플레이어 (사이트 영상 자리 교체)
 - 자동 요청은 후보가 없으면 버리지 않고 대기(`streamRevision` 갱신 시 재시도), `createdAt` 30초 마감. 같은 영상 재보고는 원래 `createdAt` 유지. 수동(`manual`)은 `armManual` 3초 창 안에서만 수동으로 친다(창 밖 `manual=true` 는 페이지가 지어낸 값).
@@ -184,7 +196,7 @@ app/src/main/
 - raw 터치는 **사이트로 포워드**(`super.dispatchTouchEvent`) — 앱은 사이트가 안 주는 제스처만 얹는다(세로 밝기/볼륨, 2손가락 전환, 1손가락 스와이프 ±10초, 핀치 줌). 엔게이지 순간 자식에 `ACTION_CANCEL`. (v1.3.39~41 의 "raw 터치 완전 소비" 는 iframe 플레이어에서 터치가 먹통이 되어 폐기됨 — 되살리지 말 것.)
 - HUD 는 네이티브 `FullscreenGestureHud` — DOM 오버레이는 네이티브 풀스크린에서 안 그려진다. CustomView 는 `addView(view, 0, …)` **인덱스 0**(HUD 가 위, 줌 대상 `getChildAt(0)`).
 - 스와이프 시킹은 하단 20%(`SEEK_BAND_MAX_Y_RATIO`) 제외 — 1.0 으로 올리면 사이트 스크러버가 오발화.
-- 가장자리 시작(`fromEdge`) 판정은 `ACTION_DOWN` 에서만, 하한(위/아래 48dp, 좌/우 24dp) 0 으로 내리지 말 것.
+- 가장자리 시작(`fromEdge`) 판정은 `ACTION_DOWN` 에서만, 하한(위/아래 48dp, 좌/우 24dp) 0 으로 내리지 말 것. 판정 자체는 `SystemEdgeGuard` 한 곳에 있고 내장 플레이어(`PlayerGestureView`)도 같은 것을 쓴다(v1.3.116) — 한쪽만 고치려고 다시 복사하지 말 것.
 - 컷아웃 `SHORT_EDGES` 는 풀스크린 동안만(밖에서 두면 주소창이 카메라 구멍 밑으로).
 - 영상 크기: **잘림 없는 최대**(contain)가 기본 — `object-fit:cover`/자동 확대 금지(사용자가 명시 거절). `initFullscreenFit` 은 속성 선택자 스타일시트(인라인이면 사이트 리사이즈 핸들러와 싸운다), 점수 0.97 이상이면 손대지 않음.
 - 핀치 줌은 View 변환(JS/CSS 아님). 1배 판정에서 "벌어짐 > 이동" 조건을 빼면 2손가락 전환이 줌으로 남는다.

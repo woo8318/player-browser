@@ -1,20 +1,15 @@
 package com.playerbrowser.app.player
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.GestureDetector
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -41,7 +36,7 @@ import com.playerbrowser.app.data.UsageStats
 import com.playerbrowser.app.data.WatchProgressStore
 import com.playerbrowser.app.network.DebugLog
 import com.playerbrowser.app.network.ResumeSwitch
-import kotlin.math.abs
+import com.playerbrowser.app.ui.FullscreenGestureHud
 
 /**
  * In-app native video player (Media3 / ExoPlayer). The browser extracts a direct
@@ -49,8 +44,9 @@ import kotlin.math.abs
  * with the page's Referer / Cookie / User-Agent so protected CDNs still serve it.
  * Playing the stream natively sidesteps the whole class of fullscreen gesture vs.
  * site-overlay conflicts the WebView player suffers from — the player owns the
- * surface, so play/pause, the scrubber, double-tap ±10s seek and brightness /
- * volume drags all behave predictably regardless of the originating site.
+ * surface, so play/pause, the scrubber and every gesture behave predictably
+ * regardless of the originating site. The touch handling itself is
+ * [PlayerGestureView].
  *
  * Limitation: blob: / MSE / DRM / tokenized streams can't be extracted to a plain
  * URL — those keep playing in the WebView. The browser only offers this player
@@ -70,17 +66,9 @@ class VideoPlayerActivity : ComponentActivity() {
     private var videoTitle: String = ""
     private var appliedOrientation = false
 
-    private val audioManager: AudioManager? by lazy {
-        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    }
-    private val maxVolume: Int by lazy {
-        audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
-    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideFeedback = Runnable { feedback.visibility = View.GONE }
-    private val vbThresholdPx: Float by lazy { 24f * resources.displayMetrics.density }
 
-    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -100,7 +88,8 @@ class VideoPlayerActivity : ComponentActivity() {
 
         enterImmersive()
 
-        // Root: PlayerView (controls) + a centered feedback label on top.
+        // Root: PlayerView (controls) + the gesture HUD + a centered note label
+        // (retry / failure messages) on top. Neither of the two takes touches.
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
@@ -111,10 +100,17 @@ class VideoPlayerActivity : ComponentActivity() {
             setShowPreviousButton(false)
             setShowRewindButton(true)
             setShowFastForwardButton(true)
-            setControllerShowTimeoutMs(3000)
+            setControllerShowTimeoutMs(CONTROLLER_TIMEOUT_MS)
             setBackgroundColor(Color.BLACK)
+            // One touch target per gesture: without this a second finger that
+            // lands on a controller button is split off as that button's own
+            // press, so a pinch over the visible controls would press ⏯.
+            isMotionEventSplittingEnabled = false
         }
         root.addView(playerView)
+
+        val hud = FullscreenGestureHud(this)
+        root.addView(hud, FrameLayout.LayoutParams(MATCH, MATCH))
 
         feedback = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -132,7 +128,7 @@ class VideoPlayerActivity : ComponentActivity() {
         )
         setContentView(root)
 
-        attachGestures()
+        attachGestures(hud)
         buildPlayer(url, referer, cookie, ua, mime)
     }
 
@@ -214,8 +210,8 @@ class VideoPlayerActivity : ComponentActivity() {
             .build()
 
         val exo = ExoPlayer.Builder(this)
-            .setSeekBackIncrementMs(SEEK_MS)
-            .setSeekForwardIncrementMs(SEEK_MS)
+            .setSeekBackIncrementMs(PlayerGestureView.SEEK_MS)
+            .setSeekForwardIncrementMs(PlayerGestureView.SEEK_MS)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
@@ -289,8 +285,8 @@ class VideoPlayerActivity : ComponentActivity() {
                     }
                     DebugLog.d(TAG, "$note (시도 #$next)")
                     showFeedback(note)
-                    // Long enough to actually read, unlike the 600ms gesture hint.
-                    mainHandler.postDelayed(hideFeedback, 3_000)
+                    // Long enough to actually read.
+                    mainHandler.postDelayed(hideFeedback, RETRY_NOTE_MS)
                     mainHandler.post {
                         playerView.player = null
                         player?.release()
@@ -329,103 +325,19 @@ class VideoPlayerActivity : ComponentActivity() {
         playerView.player = exo
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachGestures() {
-        val overlay = playerView.overlayFrameLayout ?: return
-        val gestureView = View(this).apply {
-            layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+    // The touch layer goes into PlayerView's overlay frame, which sits BELOW
+    // the Media3 controller: controls keep their own touches, everything else
+    // is PlayerGestureView's.
+    private fun attachGestures(hud: FullscreenGestureHud) {
+        val overlay = playerView.overlayFrameLayout
+        if (overlay == null) {
+            DebugLog.e(TAG, "PlayerView 에 오버레이 프레임이 없음 — 제스처 없이 재생")
+            return
         }
-        val detector = GestureDetector(this, GestureListener())
-        var startBrightness = 0f
-        var startVolume = 0
-        var vbMode = 0 // 0 none, 1 brightness, 2 volume
-        gestureView.setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    vbMode = 0
-                    // Capture the gesture start here so the MOVE math never depends
-                    // on GestureListener.onDown having fired first.
-                    gestureDownX = ev.x
-                    gestureDownY = ev.y
-                    startBrightness = currentBrightnessRatio()
-                    startVolume = currentVolumeIndex()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (vbMode != 0) {
-                        vbMode = 0
-                        scheduleFeedbackHide()
-                    }
-                }
-            }
-            // Brightness / volume vertical drag is tracked here (GestureDetector
-            // onScroll is fine too, but we keep the per-gesture start values).
-            if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
-                val dx = ev.x - gestureDownX
-                val dy = ev.y - gestureDownY
-                if (vbMode == 0 && abs(dy) > vbThresholdPx && abs(dy) > abs(dx)) {
-                    vbMode = if (ev.x < v.width / 2f) 1 else 2
-                }
-                if (vbMode != 0) {
-                    val ratio = -dy / v.height.coerceAtLeast(1)
-                    if (vbMode == 1) {
-                        val nb = (startBrightness + ratio).coerceIn(0f, 1f)
-                        applyBrightness(nb)
-                        showFeedback("밝기 ${(nb * 100).toInt()}%")
-                    } else {
-                        val mv = maxVolume
-                        if (mv > 0) {
-                            val nv = (startVolume + ratio * mv).coerceIn(0f, mv.toFloat())
-                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, nv.toInt(), 0)
-                            showFeedback("볼륨 ${((nv / mv) * 100).toInt()}%")
-                        }
-                    }
-                    return@setOnTouchListener true
-                }
-            }
-            detector.onTouchEvent(ev)
-            true
-        }
-        overlay.addView(gestureView)
-    }
-
-    private var gestureDownX = 0f
-    private var gestureDownY = 0f
-
-    private inner class GestureListener : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean {
-            gestureDownX = e.x
-            gestureDownY = e.y
-            return true
-        }
-
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            // Toggle the player controls (the controller intercepts touches when
-            // visible, so this branch only runs while it's hidden).
-            playerView.showController()
-            return true
-        }
-
-        override fun onDoubleTap(e: MotionEvent): Boolean {
-            val p = player ?: return false
-            val w = playerView.width.coerceAtLeast(1)
-            val rel = e.x / w
-            when {
-                rel < 0.4f -> {
-                    p.seekTo((p.currentPosition - SEEK_MS).coerceAtLeast(0))
-                    showFeedback("⏪ 10초")
-                    scheduleFeedbackHide()
-                }
-                rel > 0.6f -> {
-                    p.seekTo(p.currentPosition + SEEK_MS)
-                    showFeedback("⏩ 10초")
-                    scheduleFeedbackHide()
-                }
-                else -> {
-                    if (p.isPlaying) p.pause() else p.play()
-                }
-            }
-            return true
-        }
+        overlay.addView(
+            PlayerGestureView(this, playerView, hud) { player },
+            FrameLayout.LayoutParams(MATCH, MATCH)
+        )
     }
 
     private fun mimeTypeFor(mime: String?, url: String): String? {
@@ -454,28 +366,6 @@ class VideoPlayerActivity : ComponentActivity() {
         mainHandler.removeCallbacks(hideFeedback)
         feedback.text = text
         feedback.visibility = View.VISIBLE
-    }
-
-    private fun scheduleFeedbackHide() {
-        mainHandler.removeCallbacks(hideFeedback)
-        mainHandler.postDelayed(hideFeedback, 600)
-    }
-
-    private fun currentVolumeIndex(): Int =
-        audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-
-    private fun currentBrightnessRatio(): Float {
-        val current = window.attributes.screenBrightness
-        if (current in 0f..1f) return current
-        return runCatching {
-            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-        }.getOrDefault(0.5f).coerceIn(0f, 1f)
-    }
-
-    private fun applyBrightness(ratio: Float) {
-        val lp = window.attributes
-        lp.screenBrightness = ratio
-        window.attributes = lp
     }
 
     private fun enterImmersive() {
@@ -517,7 +407,8 @@ class VideoPlayerActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "VideoPlayer"
-        private const val SEEK_MS = 10_000L
+        private const val CONTROLLER_TIMEOUT_MS = 3_000
+        private const val RETRY_NOTE_MS = 3_000L
 
         // Rungs of the retry ladder in onPlayerError; see the comment there.
         private const val LAST_ATTEMPT = 2

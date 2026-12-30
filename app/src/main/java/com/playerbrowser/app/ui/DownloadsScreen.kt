@@ -286,10 +286,14 @@ private fun castDownload(context: Context, entry: DownloadEntry) {
     ).distinct()
     val mime = entry.mime ?: DownloadCenter.mimeTypeFor(null, entry.url) ?: "video/mp4"
     val app = context.applicationContext
-    CastSessionBridge.castNow(context, CastSource(entry.url, mime, entry.title, sets)) { outcome ->
+    // Same key the phone player gets for this download (its Referer), so the TV
+    // and the phone continue from each other's position.
+    val source = CastSource(entry.url, mime, entry.title, sets, resumeKey = referer)
+    CastSessionBridge.castNow(context, source) { outcome ->
         if (outcome.result == CastResult.LOADED) {
             UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
             if (outcome.viaRelay) UsageStats.hit(UsageFeature.MEDIA_CAST_RELAYED)
+            if (outcome.resumeSec > 0) UsageStats.hit(UsageFeature.AUTO_RESUME_CAST)
         }
         Toast.makeText(app, castOutcomeMessage(outcome, entry.url), Toast.LENGTH_LONG).show()
     }

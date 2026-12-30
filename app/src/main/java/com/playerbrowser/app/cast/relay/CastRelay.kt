@@ -73,6 +73,12 @@ object CastRelay {
         return server?.stats(token).orEmpty()
     }
 
+    /** Valid requests the TV has made for this session; -1 when it is unknown. */
+    fun requests(token: String?): Int {
+        if (token == null) return -1
+        return server?.requests(token) ?: -1
+    }
+
     fun lastRequestAt(): Long = server?.lastRequestAt ?: 0L
 
     private fun prepareBlocking(context: Context, request: Request): Prepared {
@@ -114,7 +120,7 @@ object CastRelay {
         // direct load) would leave this session on a dead server.
         val session = try {
             synchronized(serverLock) {
-                serverOn(address).openSession(request.url, request.mime, upstream, filter)
+                freshServerOn(address).openSession(request.url, request.mime, upstream, filter)
             }
         } catch (e: IOException) {
             return Prepared.Failed("bind")
@@ -122,12 +128,13 @@ object CastRelay {
         return Prepared.Ready(session.entryRelayUrl, session.token)
     }
 
-    private fun serverOn(address: Inet4Address): RelayServer = synchronized(serverLock) {
-        val current = server
-        if (current != null && current.isRunning && current.host == address.hostAddress) {
-            return@synchronized current
-        }
-        current?.stop()
+    // A new server (and port) for every cast. A cast replaces whatever the TV was
+    // playing, so the previous sessions are of no further use. v1.3.114: a TV that
+    // could not reach the relay at all ("[relay req=0]") was cured by reconnecting;
+    // the cause was never established, and restarting the server is the part of a
+    // reconnect that happens on the phone - so every cast now gets that part.
+    private fun freshServerOn(address: Inet4Address): RelayServer = synchronized(serverLock) {
+        server?.stop()
         server = null
         // Media3's resolver on purpose: the download cache is keyed by the exact
         // strings it produces, so another resolver would miss cached segments.
@@ -137,6 +144,9 @@ object CastRelay {
             { DebugLog.d(TAG, it) }
         )
         created.start()
+        // Counts as activity: the service's watchdog reads this, and a new server
+        // starting at 0 would look idle since the service itself was started.
+        created.lastRequestAt = System.currentTimeMillis()
         server = created
         created
     }

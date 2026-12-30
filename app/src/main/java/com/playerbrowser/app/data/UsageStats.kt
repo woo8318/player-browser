@@ -85,6 +85,7 @@ enum class UsageFeature(val group: UsageGroup, val label: String) {
     AUTO_INLINE(UsageGroup.AUTO, "우리 플레이어 자동 교체"),
     AUTO_RESUME_WEB(UsageGroup.AUTO, "이어보기 — 사이트 플레이어 (저장 위치가 있던 페이지)"),
     AUTO_RESUME_PLAYER(UsageGroup.AUTO, "이어보기 — 내장 플레이어"),
+    AUTO_RESUME_CAST(UsageGroup.AUTO, "이어보기 — TV (Chromecast)"),
     AUTO_URL_RECOVERY(UsageGroup.AUTO, "주소 자동 복구 (숫자가 바뀐 주소로 이동)"),
     AUTO_IMAGE_ORDER(UsageGroup.AUTO, "이미지 자동 정렬 (순서를 실제로 바로잡은 페이지)"),
     AUTO_HIDE_PAGE(UsageGroup.AUTO, "숨긴 요소가 있는 사이트의 페이지 열기"),

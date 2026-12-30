@@ -318,12 +318,14 @@ fun main() {
     val bad = server.openSession("$base/forbidden.m3u8", "application/vnd.apple.mpegurl", upstream, null)
     val b403 = get(bad.entryRelayUrl)
     check("upstream 403 passes through", b403.statusCode() == 403 && b403.h("Access-Control-Allow-Origin") == "*") { "${b403.statusCode()}" }
-    check("stats after 403", server.stats(bad.token) == "req=1 err=403") { server.stats(bad.token) }
+    check("stats after 403", server.stats(bad.token) == "req=1 err=403 conn=1") { server.stats(bad.token) }
+    check("request count after 403", server.requests(bad.token) == 1) { "${server.requests(bad.token)}" }
     val broke = server.openSession("$base/broken.mp4", "video/mp4", upstream, null)
     check("upstream io is 502", get(broke.entryRelayUrl).statusCode() == 502 && broke.lastError == -1)
     val missing = server.openSession("$base/nope.mp4", "video/mp4", upstream, null)
     check("upstream 404 passes through", get(missing.entryRelayUrl).statusCode() == 404)
     check("stats unknown token", server.stats("nope") == "req=? err=?") { server.stats("nope") }
+    check("request count unknown token", server.requests("nope") == -1)
     check("hls entry name for extension-less url", server.openSession("https://p.example/stream/m3u8/eyJ0.aa.bb", "application/vnd.apple.mpegurl", upstream, null).entryRelayUrl.endsWith("/index.m3u8"))
     // Seven sessions opened so far with a cap of four: the first ones are gone.
     check("oldest session evicted", get(hls.entryRelayUrl).statusCode() == 404)
@@ -347,6 +349,16 @@ fun main() {
     check("response head well formed", rawOk.substringBefore("\r\n\r\n").lines().drop(1).all { it.contains(": ") }) { rawOk.take(300) }
     val huge = raw("GET /" + "a".repeat(40_000) + " HTTP/1.1\r\n\r\n")
     check("oversize head rejected", !huge.startsWith("HTTP/1.1 2")) { huge.take(80) }
+    // "The TV never reached the phone" has to be told apart from "it arrived and
+    // was turned away": req counts valid requests, conn every connection.
+    val quiet = server.openSession("$base/file.mp4", "video/mp4", upstream, null)
+    check("untouched session reads req=0 conn=0", server.stats(quiet.token) == "req=0 err=0 conn=0") { server.stats(quiet.token) }
+    check("untouched session has no requests", server.requests(quiet.token) == 0)
+    raw("GET / HTTP/1.1\r\n\r\n")
+    check("turned-away connection counts as conn only", server.stats(quiet.token) == "req=0 err=0 conn=1") { server.stats(quiet.token) }
+    raw("")
+    check("silent connection counts as conn", server.stats(quiet.token) == "req=0 err=0 conn=2") { server.stats(quiet.token) }
+    check("still no valid request", server.requests(quiet.token) == 0)
 
     println("\n[7] concurrency")
     val fresh = server.openSession("$base/file.mp4", "video/mp4", upstream, null)

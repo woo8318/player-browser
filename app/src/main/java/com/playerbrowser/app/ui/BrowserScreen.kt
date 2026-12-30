@@ -430,11 +430,17 @@ fun BrowserScreen(
             }.distinct()
             requestNotificationPermission(context)
             val app = context.applicationContext
-            val source = CastSource(candidate.url, candidate.mime, state.currentTitle, sets)
+            // The page address is the watch-position key everywhere else (the
+            // page's own video, the phone player), so the TV shares that position.
+            val source = CastSource(
+                candidate.url, candidate.mime, state.currentTitle, sets,
+                resumeKey = state.currentUrl
+            )
             CastSessionBridge.castNow(context, source) { outcome ->
                 if (outcome.result == CastResult.LOADED) {
                     UsageStats.hit(UsageFeature.MEDIA_CAST_SENT)
                     if (outcome.viaRelay) UsageStats.hit(UsageFeature.MEDIA_CAST_RELAYED)
+                    if (outcome.resumeSec > 0) UsageStats.hit(UsageFeature.AUTO_RESUME_CAST)
                 }
                 // The callback can outlive this screen - application context.
                 Toast.makeText(app, castOutcomeMessage(outcome, candidate.url), Toast.LENGTH_LONG).show()

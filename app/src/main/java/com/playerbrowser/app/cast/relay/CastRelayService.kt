@@ -42,7 +42,8 @@ class CastRelayService : Service() {
 
     private val listener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarted(session: CastSession, sessionId: String) {}
-        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {}
+        override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) =
+            CastSessionBridge.rewatch(applicationContext, session)
         override fun onSessionStarting(session: CastSession) {}
         override fun onSessionStartFailed(session: CastSession, error: Int) {}
         override fun onSessionEnding(session: CastSession) {}

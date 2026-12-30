@@ -43,6 +43,7 @@ internal class RelaySession(
 ) {
     val requests = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var lastError: Int = 0        // 0 none, HTTP status, -1 I/O, -2 playlist too big, -3 ranged read of unknown length
+    @Volatile var connectionsAtOpen: Int = 0   // server-wide connection count when this session opened
     @Volatile var sawPlaylist: Boolean = false
     @Volatile var entryRelayUrl: String = ""
     val entryIsHls: Boolean get() = entryMime.contains("mpegurl", ignoreCase = true)
@@ -63,6 +64,8 @@ internal class RelayServer(
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val sessions = LinkedHashMap<String, RelaySession>()   // guarded by itself
     private val playlistLogs = ConcurrentHashMap<String, AtomicInteger>()
+    // Every TCP connection that reached the port, whatever it then asked for.
+    private val connections = AtomicInteger()
     @Volatile private var lastLoggedError = 0
 
     private val random = SecureRandom()
@@ -112,6 +115,7 @@ internal class RelayServer(
         val bytes = ByteArray(16).also { random.nextBytes(it) }
         val token = bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         val session = RelaySession(token, entryUrl, entryMime, upstream, filter)
+        session.connectionsAtOpen = connections.get()
         var name = RelayHttp.safeName(entryUrl, "media")
         // The receiver may go by the extension, so an HLS entry always has one.
         if (session.entryIsHls && !name.endsWith(".m3u8", ignoreCase = true)) name = "index.m3u8"
@@ -131,11 +135,19 @@ internal class RelayServer(
         return session
     }
 
+    // req = valid requests for this session, conn = connections that reached the
+    // port since it opened. "req=0 conn=0" means nothing arrived at all; "req=0"
+    // with conn above 0 means something arrived and was turned away.
     fun stats(token: String): String {
         val session = synchronized(sessions) { sessions[token] }
             ?: return "req=? err=?"
-        return "req=${session.requests.get()} err=${session.lastError}"
+        val arrived = connections.get() - session.connectionsAtOpen
+        return "req=${session.requests.get()} err=${session.lastError} conn=$arrived"
     }
+
+    /** Valid requests served for the session so far; -1 when the session is unknown. */
+    fun requests(token: String): Int =
+        synchronized(sessions) { sessions[token] }?.requests?.get() ?: -1
 
     private fun acceptLoop(server: ServerSocket, workers: ThreadPoolExecutor) {
         while (!server.isClosed) {
@@ -148,6 +160,7 @@ internal class RelayServer(
                 }
                 break
             }
+            connections.incrementAndGet()
             sockets.add(socket)
             // stop() may have swept the set between accept() and add().
             if (server.isClosed) {

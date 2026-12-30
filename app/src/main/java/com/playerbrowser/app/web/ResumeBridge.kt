@@ -22,10 +22,19 @@ class ResumeBridge(context: Context) {
     @Volatile
     var currentUrl: String? = null
 
+    // The last position this page saved. A paused video reports the same one again
+    // when the page is hidden or left; by then the TV (or the phone player) may
+    // have moved the shared position on, and the repeat would put it back.
+    @Volatile
+    private var lastSaved: Pair<String, Double>? = null
+
     @JavascriptInterface
     fun save(positionSec: Double, durationSec: Double, title: String) {
         if (!ResumeSwitch.enabled) return
         val url = currentUrl ?: return
+        val report = url to positionSec
+        if (report == lastSaved) return
+        lastSaved = report
         store.save(url, positionSec, durationSec, title)
     }
 
@@ -50,6 +59,7 @@ class ResumeBridge(context: Context) {
     @JavascriptInterface
     fun clear() {
         val url = currentUrl ?: return
+        lastSaved = null
         store.delete(url)
     }
 }
